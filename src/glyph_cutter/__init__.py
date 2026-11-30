@@ -1,7 +1,19 @@
 """Cut square character crops out of scanned classical books."""
 
-from .schema import Box, Detection, Line, Piece, Placement, Token
+from . import layout
+from .schema import Box, Detection, Line, PageLayout, Piece, Placement, Region, Token
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
-__all__ = ["Box", "Detection", "Line", "Piece", "Placement", "Token", "__version__"]
+__all__ = [
+    "Box",
+    "Detection",
+    "Line",
+    "PageLayout",
+    "Piece",
+    "Placement",
+    "Region",
+    "Token",
+    "__version__",
+    "layout",
+]

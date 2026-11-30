@@ -97,9 +97,7 @@ def iter_pages(
                 for number, document_page in enumerate(document, start=1):
                     if pages is not None and number not in pages:
                         continue
-                    pixmap = document_page.get_pixmap(
-                        matrix=pymupdf.Matrix(dpi / 72, dpi / 72), alpha=False
-                    )
+                    pixmap = document_page.get_pixmap(matrix=pymupdf.Matrix(dpi / 72, dpi / 72), alpha=False)
                     image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
                     yield Page(path, _unique(path.stem, seen), number, image)
                     emitted += 1
@@ -115,4 +113,3 @@ def iter_pages(
                 return
             continue
         raise ValueError(f"not an image, a directory of images, or a PDF: {path}")
-

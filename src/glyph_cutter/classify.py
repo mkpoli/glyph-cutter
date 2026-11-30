@@ -68,9 +68,7 @@ def read_classes(path: Path | str) -> list[str]:
     document = json.loads(file.read_text(encoding="utf-8"))
     classes = document.get("classes") if isinstance(document, dict) else document
     if not isinstance(classes, list) or not classes or not all(isinstance(name, str) for name in classes):
-        raise ClassifierError(
-            f"{file}: expected a list of class names, or an object with a 'classes' list"
-        )
+        raise ClassifierError(f"{file}: expected a list of class names, or an object with a 'classes' list")
     if len(set(classes)) != len(classes):
         raise ClassifierError(f"{file}: the class list repeats a name")
     return list(classes)

@@ -47,11 +47,7 @@ def columns(boxes: Sequence[Box], size: float) -> list[list[Box]]:
     nearest it, within `ALIGN` of `size`, or starts a column."""
     chains: list[list[Box]] = []
     for box in sorted(boxes, key=lambda box: box.y):
-        near = [
-            chain
-            for chain in chains
-            if abs(_centre(chain[-1]) - _centre(box)) < ALIGN * size
-        ]
+        near = [chain for chain in chains if abs(_centre(chain[-1]) - _centre(box)) < ALIGN * size]
         if near:
             min(near, key=lambda chain: abs(_centre(chain[-1]) - _centre(box))).append(box)
         else:
@@ -117,10 +113,7 @@ def _column(
         frame=frame,
         sizes=line_sizes,
     )
-    held = {
-        members[outer]: [members[inner] for inner in inners]
-        for outer, inners in cut.nested(own).items()
-    }
+    held = {members[outer]: [members[inner] for inner in inners] for outer, inners in cut.nested(own).items()}
     return Column(work=work, members=members, held=held)
 
 
@@ -179,9 +172,7 @@ def cut_page(
 
 def pieces_of(found: Sequence[Column], framing: cut.Logistic, *, margin: float = MARGIN) -> list[Piece]:
     """The boxes chosen in columns the models have read."""
-    alone = {
-        column.members[0]: column for column in found if column.work.line_id.startswith("alone-")
-    }
+    alone = {column.members[0]: column for column in found if column.work.line_id.startswith("alone-")}
     pieces = []
     for column in found:
         if column.work.line_id.startswith("alone-"):
