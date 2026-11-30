@@ -73,7 +73,7 @@ def stood_for(
 class Cutters:
     def __init__(self, models_dir: Path | None = None) -> None:
         directory = models.ensure(models_dir)
-        self.detector = Detector(directory / "detector.onnx")
+        self.detector = Detector(directory / "detector.onnx", score=0.02, nms=0.2)
         self.classifier = Classifier(directory / "classifier.onnx")
         self.framing = cut.Logistic(directory / "frame.json")
 

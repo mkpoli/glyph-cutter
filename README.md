@@ -34,9 +34,23 @@ uv run glyph-cutter cut scans/ --out crops/book --dpi 300
 uv run glyph-cutter cut page-01.jpg page-02.jpg --out crops/pages
 ```
 
+By default, `cut` first runs page and book-border layout analysis (`--layout`) to separate the
+physical page from the outside scanner bed, split double-page spreads at the gutter, and isolate
+the inner text area inside woodblock borders (*kyōkaku* 匡郭) before cutting characters. Pass
+`--no-layout` to cut the entire image directly.
+
 Each crop is square, centred on the detected character, with a little paper around it, and resized
 to `--size` (384 px by default). The page is searched for characters with no transcription. A page
 of small writing is detected again enlarged when needed.
+
+## Inspect page layout
+
+```sh
+uv run glyph-cutter layout scans/ --out layout-out
+```
+
+Writes `layout.jsonl` (page box, central gutter, book borders and inner text areas) alongside
+optional visual overlays under `layout-out/overlays/`.
 
 Useful options:
 
@@ -97,9 +111,12 @@ crops/book/
 
 ## How it works
 
-[The pipeline](docs/how-it-works.md) describes the tiling, the segmenter, the lattice and the crop
-geometry. The short version: an RT-DETR detector finds character boxes, a small framing model cuts a
-page without a transcription, and a second model accepts transcribed placements.
+- [The pipeline](docs/how-it-works.md) describes page/border layout analysis, tiling, the segmenter,
+  the lattice and the crop geometry.
+- [Prior art](docs/prior-art.md) compares `glyph-cutter` with YomiToku, NDL-Koten-OCR-Lite, KuroNet
+  and classical woodblock layout studies.
+- [Benchmarks](benchmarks/README.md) and [training](training/README.md) document the evaluation
+  harnesses and model-fitting scripts.
 
 ## Models
 

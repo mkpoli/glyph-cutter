@@ -83,7 +83,7 @@ BLANK = np.zeros((1, 1), dtype=bool)
 def collect(args: argparse.Namespace) -> None:
     bench: Path = args.bench
     directory = models.ensure(args.models)
-    detector = Detector(directory / "detector.onnx")
+    detector = Detector(directory / "detector.onnx", score=0.02, nms=0.2)
     classifier = Classifier(directory / "classifier.onnx")
     listing = "reviewed-pages.jsonl" if args.split in REVIEWED else "pages.jsonl"
     pages = [

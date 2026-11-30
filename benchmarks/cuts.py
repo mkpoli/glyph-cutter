@@ -180,7 +180,7 @@ def run(args: argparse.Namespace) -> None:
     bench: Path = args.bench
     directory = models.ensure(args.models)
     providers = _providers(args.device)
-    detector = Detector(directory / "detector.onnx", providers=providers)
+    detector = Detector(directory / "detector.onnx", score=0.02, nms=0.2, providers=providers)
     classifier = Classifier(directory / "classifier.onnx", providers=providers)
     cutter = cut.Cutter(directory)
 
