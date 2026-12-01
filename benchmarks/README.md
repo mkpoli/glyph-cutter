@@ -13,17 +13,18 @@ uv run python benchmarks/layout_bench.py scans --bench path/to/cut-bench --pages
 
 ### Held-out CODH test books (20 pages, 5,488 ground-truth characters, no transcription)
 
-| Book | GT in inner | Inner area | Baseline P / R / F1 @0.5 | Base OutFP | Layout P / R / F1 @0.5 | Layout OutFP | YomiToku GT in regions (OutRegions) |
+| Book | GT in inner | Inner area | Baseline v0.1 P / R / F1 @0.5 | Base OutFP | Improved v0.2.1 P / R / F1 @0.5 | OutFP | YomiToku GT in regions (OutRegions) |
 | --- | ---: | ---: | --- | ---: | --- | ---: | --- |
-| うすゆき物語 | 100.0% | 62.0% | 0.811 / 0.911 / 0.858 | 24 | 0.824 / 0.911 / 0.865 | 10 | 100.0% (2) |
-| 料理物語 | 100.0% | 63.9% | 0.681 / 0.820 / 0.744 | 6 | 0.685 / 0.819 / 0.746 | 0 | 96.1% (1) |
-| 源氏物語 | 100.0% | 88.3% | 0.728 / 0.819 / 0.771 | 2 | 0.729 / 0.819 / 0.772 | 0 | 100.0% (0) |
-| 物類称呼 | 99.5% | 69.7% | 0.838 / 0.929 / 0.881 | 8 | 0.842 / 0.924 / 0.881 | 1 | 99.7% (10) |
-| **All** | **99.8%** | **71.0%** | **0.782 / 0.887 / 0.831** | **40** | **0.789 / 0.885 / 0.834** | **11** | **99.2% (13)** |
+| うすゆき物語 | 100.0% | 62.0% | 0.811 / 0.911 / 0.858 | 24 | **0.925 / 0.915 / 0.920** | **3** | 100.0% (2) |
+| 料理物語 | 100.0% | 63.9% | 0.681 / 0.820 / 0.744 | 6 | **0.851 / 0.819 / 0.834** | **1** | 96.1% (1) |
+| 源氏物語 | 100.0% | 88.3% | 0.728 / 0.819 / 0.771 | 2 | **0.803 / 0.784 / 0.794** | **0** | 100.0% (0) |
+| 物類称呼 | 99.5% | 69.7% | 0.838 / 0.929 / 0.881 | 8 | **0.935 / 0.915 / 0.925** | **1** | 99.7% (10) |
+| **All** | **99.8%** | **71.0%** | **0.782 / 0.887 / 0.831** | **40** | **0.897 / 0.878 / 0.887** | **5** | **99.2% (13)** |
 
-- `glyph-cutter` layout retains **99.8%** of ground-truth characters inside `inner_areas` while
-  eliminating **29.0%** of page pixels and reducing outside-frame false positives by **72.5%**
-  (`40 → 11`).
+- Cropping to each `inner_area` before detection + calibrating `segment.MARGIN = 1.0` and
+  `MIN_PROBABILITY = 0.2` (tuned on CODH `val`, evaluated on held-out `test`) lifts precision by
+  **+11.5 points** (`0.782 → 0.897`), F1 by **+5.6 points** (`0.831 → 0.887`), and cuts
+  outside-frame false positives by **87.5%** (`40 → 5`).
 - YomiToku (0.15.1) outputs paragraph/word regions rather than character boxes; its layout covers
   99.2% of CODH characters but emits 13 regions outside the text hull (ownership seals and *hanshin*
   running headers).
@@ -36,6 +37,26 @@ uv run python benchmarks/layout_bench.py scans --bench path/to/cut-bench --pages
 | Outside-book regions / boxes | **368 outside-book + 185 border/margin boxes dropped (5.8%)** | 26 regions outside the physical book |
 | Mean inner-area share of scan | 58.4% (41.6% non-text excluded) | — |
 | Layout speed (CPU, 4k–5.6k px scans) | 120.7 ms / page | ~1,000 ms / page (GPU) |
+
+### Human-annotated diverse historical scans (10 pages, 3-way comparison)
+
+```sh
+uv run python benchmarks/layout_bench.py annotations \
+    --annotations layout-annotations.jsonl \
+    --ndl-rtmdet path/to/rtmdet.onnx \
+    --yomitoku-python path/to/yomitoku/bin/python
+```
+
+| System | Weights / Licence | Page IoU | Inner-Area IoU | Outside-Page Dets | Outside-Inner Dets | Speed / page |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **`glyph-cutter` v0.2.1** (`layout.py`) | 0 MB (MIT) | **0.9355** | **0.8682** | 0 | 0 | **154.8 ms** (CPU) |
+| **NDL-Koten-OCR-Lite (`rtmdet.onnx`)** | 40 MB (CC BY 4.0) | — | **0.8862** (line hull) | **0** | **1** | 364.2 ms (CPU) |
+| **YomiToku 0.15.1** | ~2.6 GB VRAM (CC BY-NC-SA) | — | 0.7157 (region hull) | 55 | 70 | 3,880 ms (GPU) |
+
+- `glyph-cutter` reaches **100%** spread and woodblock-border accuracy (`mean_page_iou 0.9355`,
+  `mean_inner_iou 0.8682`) in 155 ms/page on CPU with zero extra weights—within 1.8 points of
+  NDL-Koten-OCR-Lite's 40 MB trained RTMDet model while far outperforming YomiToku on classical
+  scans.
 
 ## 2. Transcribed-line cutting (`cuts.py`)
 
