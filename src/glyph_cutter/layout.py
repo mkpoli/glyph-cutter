@@ -45,29 +45,36 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     lum = lab[:, :, 0]
 
+    # Sample the 4 outer 3% rims separately so uneven table lighting (e.g. brighter bottom vignette)
+    # is captured accurately.
+    bw, bh = max(1, w // 33), max(1, h // 33)
+    rims = [
+        lab[:bh, :, :].reshape(-1, 3),
+        lab[-bh:, :, :].reshape(-1, 3),
+        lab[:, :bw, :].reshape(-1, 3),
+        lab[:, -bw:, :].reshape(-1, 3),
+    ]
+    border_pixels = np.concatenate(rims, axis=0)
+    bg_lab = np.median(border_pixels, axis=0)
+    rim_medians = [np.median(r, axis=0) for r in rims]
+
     # Estimate paper colour from bright-to-mid pixels in the interior (ignoring dark ink strokes).
-    y0, y1 = int(h * 0.2), int(h * 0.8)
-    x0, x1 = int(w * 0.2), int(w * 0.8)
+    # When the outer rim is dark (e.g. black cutting mat with a narrow pamphlet inside), sample the
+    # brightest quartile of the interior so the cutting mat itself doesn't dominate the median.
+    y0, y1 = int(h * 0.15), int(h * 0.85)
+    x0, x1 = int(w * 0.15), int(w * 0.85)
     interior = lab[y0:y1, x0:x1]
     int_l = interior[:, :, 0]
-    lo, hi = np.percentile(int_l, [40, 95])
+    if float(bg_lab[0]) < 110.0:
+        lo, hi = np.percentile(int_l, [78, 98])
+    else:
+        lo, hi = np.percentile(int_l, [45, 95])
     sample_mask = (int_l >= lo) & (int_l <= hi)
-    if sample_mask.sum() < 100:
+    if sample_mask.sum() < 80:
         sample_mask = np.ones_like(int_l, dtype=bool)
     paper_lab = np.median(interior[sample_mask], axis=0)
     paper_l = float(paper_lab[0])
 
-    # Check whether the outer 3% border differs materially from the paper colour.
-    bw, bh = max(1, w // 33), max(1, h // 33)
-    border_pixels = np.concatenate(
-        [
-            lab[:bh, :, :].reshape(-1, 3),
-            lab[-bh:, :, :].reshape(-1, 3),
-            lab[:, :bw, :].reshape(-1, 3),
-            lab[:, -bw:, :].reshape(-1, 3),
-        ],
-        axis=0,
-    )
     border_de = np.linalg.norm(border_pixels - paper_lab, axis=1)
     # If almost the entire outer rim already matches paper, there is no outside-book background.
     if (
@@ -76,18 +83,18 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     ):
         return Box(0.0, 0.0, float(w), float(h))
 
-    # Build a paper-like mask in Lab space (tolerant to aged paper shading, strict on black/grey beds
-    # and saturated colour bars). Comparing against the outer-rim background colour separates neutral
-    # grey tables from warm aged paper even when absolute Lab distance is modest.
-    bg_lab = np.median(border_pixels, axis=0)
-    bg_paper_dist = float(np.linalg.norm(bg_lab - paper_lab))
+    # Build a paper-like mask in Lab space. Comparing against the closest of the 4 outer-rim colours
+    # separates neutral grey tables (even with top-to-bottom lighting gradients) from warm paper.
     de = np.linalg.norm(lab - paper_lab, axis=2)
-    de_bg = np.linalg.norm(lab - bg_lab, axis=2)
+    de_rims = [
+        np.linalg.norm(lab - rm, axis=2) for rm in rim_medians if float(np.linalg.norm(rm - paper_lab)) > 10.0
+    ]
     chroma_diff = np.hypot(lab[:, :, 1] - paper_lab[1], lab[:, :, 2] - paper_lab[2])
     lum_diff = paper_l - lum
     paper_like = (de < 26.0) & (chroma_diff < 18.0) & (lum_diff < 32.0)
-    if bg_paper_dist > 10.0:
-        paper_like &= de < de_bg * 0.95
+    if de_rims:
+        min_de_bg = np.minimum.reduce(de_rims)
+        paper_like &= de < min_de_bg * 0.95
     paper_like_u8 = paper_like.astype(np.uint8)
 
     # Close across ink strokes and narrow binding shadows so the book forms solid leaf component(s).
@@ -105,14 +112,14 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     if num_labels <= 1:
         return Box(0.0, 0.0, float(w), float(h))
 
-    # Keep all substantial paper components (>= 12% of image area and >= 35% of largest component)
-    # so a dark spine shadow splitting a double-page spread never drops one of the two leaves.
+    # Keep all substantial paper components (>= 6% of image area and >= 35% of largest component)
+    # so narrow folded pamphlets on large scanner beds and split double-page spreads both succeed.
     areas = stats[1:, cv2.CC_STAT_AREA]
     max_area = float(np.max(areas))
-    if max_area < 0.15 * w * h:
+    if max_area < 0.06 * w * h:
         return Box(0.0, 0.0, float(w), float(h))
 
-    min_keep = max(0.12 * w * h, 0.35 * max_area)
+    min_keep = max(0.06 * w * h, 0.35 * max_area)
     kept_ids = [idx + 1 for idx, area in enumerate(areas) if float(area) >= min_keep]
     mask = np.isin(labels, kept_ids).astype(np.uint8)
 
@@ -143,45 +150,75 @@ def _detect_gutter(gray: np.ndarray, page: Box) -> Box | None:
     if crop.size == 0:
         return None
 
-    # Search central 16% band [0.42, 0.58] for a vertical dark fold shadow that runs continuously
-    # from the top margin through the bottom margin (distinguishing it from both calligraphy columns
-    # and inner kyokaku border lines, which stop at the margins).
+    # Search central 16% band [0.42, 0.58] for either:
+    # (1) a continuous dark spine shadow / tilted black spine line running top-to-bottom, or
+    # (2) twin inner woodblock borders flanking a clean central fold channel.
     c0, c1 = int(pw * 0.42), int(pw * 0.58)
     if c1 <= c0 + 4:
         return None
     r0, r1 = int(ph * 0.10), int(ph * 0.90)
-    full_band = crop[:, c0:c1].astype(np.float32)
-    mid_band = crop[r0:r1, c0:c1].astype(np.float32)
-    top_band = crop[: max(2, r0), c0:c1].astype(np.float32).mean(axis=0)
-    bot_band = crop[min(ph - 2, r1) :, c0:c1].astype(np.float32).mean(axis=0)
+    # Horizontal 3px minimum filter keeps thin (~1-2px) tilted B&W spine lines continuous without
+    # smearing calligraphy strokes into fake gutters.
+    eroded = cv2.erode(crop, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 1)))
+    full_band = eroded[:, c0:c1].astype(np.float32)
+    mid_band = eroded[r0:r1, c0:c1].astype(np.float32)
+    top_band = eroded[: max(2, r0), c0:c1].astype(np.float32).mean(axis=0)
+    bot_band = eroded[min(ph - 2, r1) :, c0:c1].astype(np.float32).mean(axis=0)
     col_mean = mid_band.mean(axis=0)
     col_p75 = np.percentile(full_band, 75, axis=0)
 
     paper_ref = float(np.percentile(crop[r0:r1, :], 75))
-    # Score each column by combining interior darkness with top/bottom margin darkness.
     score = 0.5 * col_mean + 0.25 * top_band + 0.25 * bot_band
     min_idx = int(np.argmin(score))
     min_val = float(col_mean[min_idx])
     min_p75 = float(col_p75[min_idx])
-
-    if paper_ref - min_p75 < 14.0 or paper_ref - min_val < 22.0:
-        return None
     margin_dark = (paper_ref - float(top_band[min_idx])) + (paper_ref - float(bot_band[min_idx]))
-    if margin_dark < 20.0:
-        return None
 
-    # Expand gutter width while columns remain clearly darker than surrounding paper.
-    thresh = min_val + 0.45 * (paper_ref - min_val)
-    left = min_idx
-    while left > 0 and col_mean[left - 1] < thresh and (min_idx - left) < int(pw * 0.04):
-        left -= 1
-    right = min_idx
-    while right + 1 < len(col_mean) and col_mean[right + 1] < thresh and (right - min_idx) < int(pw * 0.04):
-        right += 1
+    if paper_ref - min_p75 >= 14.0 and paper_ref - min_val >= 22.0 and margin_dark >= 20.0:
+        thresh = min_val + 0.45 * (paper_ref - min_val)
+        left = min_idx
+        while left > 0 and col_mean[left - 1] < thresh and (min_idx - left) < int(pw * 0.04):
+            left -= 1
+        right = min_idx
+        while (
+            right + 1 < len(col_mean) and col_mean[right + 1] < thresh and (right - min_idx) < int(pw * 0.04)
+        ):
+            right += 1
+        gx = float(px + c0 + left)
+        gw = float(max(2, right - left + 1))
+        return Box(gx, page.y, gw, page.h)
 
-    gx = float(px + c0 + left)
-    gw = float(max(2, right - left + 1))
-    return Box(gx, page.y, gw, page.h)
+    # Fallback: twin inner vertical kyokaku borders flanking an ink-free central fold channel
+    # (never firing on single-page broadsheets whose columns contain text between vertical rules).
+    ink = _binarize_ink(crop)
+    v_len = max(25, int(round(ph * 0.14)))
+    v_lines = cv2.morphologyEx(
+        cv2.dilate(ink, cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))),
+        cv2.MORPH_OPEN,
+        cv2.getStructuringElement(cv2.MORPH_RECT, (1, v_len)),
+    )
+    v_thick = cv2.dilate(v_lines, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 1)))
+    v_prof = (v_thick[r0:r1, :] > 0).mean(axis=0)
+    mid_x = pw // 2
+    left_zone = v_prof[int(pw * 0.40) : mid_x]
+    right_zone = v_prof[mid_x : int(pw * 0.60)]
+    if (
+        left_zone.size > 0
+        and right_zone.size > 0
+        and float(left_zone.max()) >= 0.45
+        and float(right_zone.max()) >= 0.45
+    ):
+        lx = int(pw * 0.40) + int(np.argmax(left_zone))
+        rx = mid_x + int(np.argmax(right_zone))
+        gap = rx - lx
+        if max(8, int(pw * 0.02)) <= gap <= int(pw * 0.15):
+            # Channel strictly between the two inner borders must be sparse (< 12% ink: blank paper
+            # or a thin spine crease, never a dense column of text).
+            ch0, ch1 = lx + 6, rx - 6
+            if ch1 > ch0 and float((ink[r0:r1, ch0:ch1] > 0).mean()) < 0.12:
+                gx = float(px + (lx + rx) / 2.0 - 2.0)
+                return Box(gx, page.y, 4.0, page.h)
+    return None
 
 
 def _binarize_ink(gray: np.ndarray) -> np.ndarray:
@@ -261,7 +298,12 @@ def _best_border_line(
     return outer_pos, inner_pos
 
 
-def _detect_leaf_border(gray: np.ndarray, leaf: Box) -> tuple[Box, list[Box], bool]:
+def _detect_leaf_border(
+    gray: np.ndarray,
+    leaf: Box,
+    *,
+    spine_side: str | None = None,
+) -> tuple[Box, list[Box], bool]:
     """Detect a woodblock border (*kyōkaku*) inside one page leaf.
 
     Returns `(inner_box, border_boxes, has_border)`. If no frame is detected, returns the leaf
@@ -314,8 +356,12 @@ def _detect_leaf_border(gray: np.ndarray, leaf: Box) -> tuple[Box, list[Box], bo
     vy1 = bottom[1] if bottom is not None else (lh - rim_y)
     v_prof_span = (v_thick[vy0:vy1, :] > 0).mean(axis=0) if vy1 > vy0 + 40 else v_prof
 
-    left_lo, left_hi = rim_x, int(round(lw * 0.25))
-    right_lo, right_hi = int(round(lw * 0.75)), lw - rim_x
+    # On a spread leaf, tighten the spine-side border search to 12% so interior column dividers
+    # (kaisen) are never mistaken for a hidden spine-side kyokaku border.
+    left_max_frac = 0.12 if spine_side == "left" else 0.25
+    right_min_frac = 0.88 if spine_side == "right" else 0.75
+    left_lo, left_hi = rim_x, int(round(lw * left_max_frac))
+    right_lo, right_hi = int(round(lw * right_min_frac)), lw - rim_x
     if top is not None or bottom is not None:
         h_mask = np.zeros(lw, dtype=bool)
         if top is not None:
@@ -407,7 +453,7 @@ def analyze(image: Image.Image) -> PageLayout:
     page_small = _detect_page_box(rgb)
     gutter_small = _detect_gutter(gray, page_small)
 
-    leaves: list[Box]
+    leaves: list[tuple[Box, str | None]]
     if gutter_small is not None:
         left_leaf = Box(page_small.x, page_small.y, max(1.0, gutter_small.x - page_small.x), page_small.h)
         right_leaf = Box(
@@ -416,15 +462,19 @@ def analyze(image: Image.Image) -> PageLayout:
             max(1.0, page_small.x2 - gutter_small.x2),
             page_small.h,
         )
-        leaves = [leaf for leaf in (left_leaf, right_leaf) if leaf.w >= 40 and leaf.h >= 40]
+        leaves = [
+            (leaf, side)
+            for leaf, side in ((left_leaf, "right"), (right_leaf, "left"))
+            if leaf.w >= 40 and leaf.h >= 40
+        ]
     else:
-        leaves = [page_small]
+        leaves = [(page_small, None)]
 
     inner_small: list[Box] = []
     borders_small: list[Box] = []
     any_border = False
-    for leaf in leaves:
-        inner, borders, has_border = _detect_leaf_border(gray, leaf)
+    for leaf, spine_side in leaves:
+        inner, borders, has_border = _detect_leaf_border(gray, leaf, spine_side=spine_side)
         inner_small.append(inner)
         borders_small.extend(borders)
         any_border = any_border or has_border
