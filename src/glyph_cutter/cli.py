@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from . import crop, layout, models, segment, transcript
+from . import annotate, crop, layout, models, segment, transcript
 from .classify import Classifier
 from .cut import Cutter
 from .detect import Detector
@@ -149,8 +149,6 @@ def cut_book(
         for page in iter_pages(inputs, dpi=dpi, pages=selected, max_pages=max_pages):
             page_count += 1
             image = page.image
-            found = detector.boxes_sized(image) if sized else detector.boxes(image)
-            detections = [Detection(box, value) for box, value in found]
             paper = crop.paper_colour(image)
             page_dir = out / "crops" / page.source_id / f"p{page.number:04d}"
             if mode == "page":
@@ -158,27 +156,18 @@ def cut_book(
                     raise RuntimeError(f"no frame.json in {directory}")
                 if use_layout:
                     page_layout = layout.analyze(image)
-                    # Cut each inner area independently in reading order so spreads do not chain
-                    # columns across the central gutter.
-                    ordered_inners = sorted(
-                        page_layout.inner_areas,
-                        key=lambda b: -b.x if reading == "rtl" else b.x,
+                    pieces = segment.cut_inner_areas(
+                        image,
+                        detector,
+                        classifier,
+                        cutter.framing,
+                        page_layout,
+                        sized=sized,
+                        reading=reading,
                     )
-                    pieces = []
-                    for inner in ordered_inners:
-                        inner_dets = [
-                            d
-                            for d in detections
-                            if d.box.area > 0 and d.box.intersection(inner) / d.box.area >= 0.5
-                        ]
-                        if not inner_dets:
-                            continue
-                        pieces.extend(
-                            segment.ordered(
-                                segment.cut_page(inner_dets, image, classifier, cutter.framing), reading
-                            )
-                        )
                 else:
+                    found = detector.boxes_sized(image) if sized else detector.boxes(image)
+                    detections = [Detection(box, value) for box, value in found]
                     pieces = segment.ordered(
                         segment.cut_page(detections, image, classifier, cutter.framing), reading
                     )
@@ -202,6 +191,8 @@ def cut_book(
                         out,
                     )
             else:
+                found = detector.boxes_sized(image) if sized else detector.boxes(image)
+                detections = [Detection(box, value) for box, value in found]
                 page_lines = transcript.for_page(
                     records, source=page.source, source_id=page.source_id, page=page.number
                 )
@@ -390,6 +381,23 @@ def inspect_layout(
                 vis = layout.draw_debug(page.image, res)
                 vis.save(out / "overlays" / f"{page.source_id}_p{page.number:04d}.jpg", quality=88)
     typer.echo(f"{count} pages -> {manifest_path}")
+
+
+@app.command("annotate")
+def annotate_layout(
+    source: Annotated[Path, typer.Argument(help="directory of page images or benchmark JSONL")],
+    out: Annotated[Path, typer.Option(help="JSONL file to save human annotations")] = Path(
+        "annotations.jsonl"
+    ),
+    host: Annotated[str, typer.Option(help="bind host")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(min=1024, max=65535, help="HTTP port")] = 8765,
+    limit: Annotated[int, typer.Option(min=1, help="maximum pages to load")] = 40,
+    diverse: Annotated[
+        bool, typer.Option("--diverse/--sequential", help="round-robin across books for JSONL inputs")
+    ] = True,
+) -> None:
+    """Launch a local browser UI to judge and correct page, border and inner-area boxes."""
+    annotate.serve(source, out, host=host, port=port, limit=limit, diverse=diverse)
 
 
 @app.command("info")

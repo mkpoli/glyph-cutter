@@ -423,7 +423,10 @@ def analyze(image: Image.Image) -> PageLayout:
 
     page_box = _scale_box(page_small, inv, width, height)
     gutter_box = _scale_box(gutter_small, inv, width, height) if gutter_small is not None else None
-    inner_areas = tuple(_scale_box(b, inv, width, height) for b in inner_small)
+    # Order inner areas in classical V-RTL reading order (rightmost leaf first).
+    inner_areas = tuple(
+        sorted((_scale_box(b, inv, width, height) for b in inner_small), key=lambda b: -b.centre[0])
+    )
     border_boxes = tuple(_scale_box(b, inv, width, height) for b in borders_small)
 
     return PageLayout(

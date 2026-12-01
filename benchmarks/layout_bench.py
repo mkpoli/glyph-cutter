@@ -181,9 +181,16 @@ def bench_codh(args: argparse.Namespace) -> None:
         found = detector.boxes_sized(image) if args.sized else detector.boxes(image)
         detections = [Detection(box=b, score=s) for b, s in found]
 
-        base_pieces = segment.cut_page(detections, image, classifier, framing)
+        # Baseline v0.1.0: full-page detection, no layout, old margin=0.0, min_probability=0.0
+        base_pieces = segment.cut_page(
+            detections, image, classifier, framing, margin=0.0, min_probability=0.0
+        )
         base_boxes = [p.box for p in base_pieces]
-        lay_boxes = _cut_with_layout(detections, image, classifier, framing, page_layout)
+        # v0.2.1: cropped inner-area detection + calibrated margin & framing threshold
+        lay_pieces = segment.cut_inner_areas(
+            image, detector, classifier, framing, page_layout, sized=args.sized
+        )
+        lay_boxes = [p.box for p in lay_pieces]
 
         gt_in_inner = sum(page_layout.contains_box(g, min_overlap=0.5) for g in gts)
         inner_ratio = sum(b.area for b in page_layout.inner_areas) / max(1.0, float(w * h))
@@ -389,6 +396,62 @@ def bench_scans(args: argparse.Namespace) -> None:
     print(f"\nSaved -> {out_path}")
 
 
+def bench_annotations(args: argparse.Namespace) -> None:
+    """Evaluate `layout.analyze` directly against human-annotated boxes from `glyph-cutter annotate`."""
+    rows = [
+        json.loads(line) for line in args.annotations.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+    rows = [r for r in rows if r.get("status") in ("accepted", "corrected")]
+    if not rows:
+        raise SystemExit(f"No accepted/corrected rows in {args.annotations}")
+
+    page_ious: list[float] = []
+    inner_ious: list[float] = []
+    spread_ok = border_ok = 0
+    worst: list[tuple[float, str, str]] = []
+
+    for row in rows:
+        img_path = Path(row["image_path"])
+        with Image.open(img_path) as handle:
+            image = handle.convert("RGB")
+        pred = layout.analyze(image)
+        gt_page = Box(*row["page_box"])
+        gt_inners = [Box(*b) for b in row["inner_areas"]]
+
+        p_iou = pred.page_box.iou(gt_page)
+        page_ious.append(p_iou)
+        best_inners: list[float] = []
+        used: set[int] = set()
+        for g in gt_inners:
+            best_i, best_v = -1, 0.0
+            for idx, p in enumerate(pred.inner_areas):
+                if idx in used:
+                    continue
+                v = p.iou(g)
+                if v > best_v:
+                    best_i, best_v = idx, v
+            if best_i >= 0:
+                used.add(best_i)
+            best_inners.append(best_v)
+        mean_in = statistics.fmean(best_inners) if best_inners else 0.0
+        inner_ious.append(mean_in)
+        spread_ok += int(pred.is_spread == bool(row.get("is_spread")))
+        border_ok += int(pred.has_border == bool(row.get("has_border")))
+        worst.append((mean_in, row["id"], row.get("title", "")))
+
+    worst.sort()
+    report = {
+        "benchmark": "human-annotations",
+        "pages": len(rows),
+        "mean_page_iou": round(statistics.fmean(page_ious), 4),
+        "mean_inner_iou": round(statistics.fmean(inner_ious), 4),
+        "spread_accuracy": round(spread_ok / len(rows), 4),
+        "border_accuracy": round(border_ok / len(rows), 4),
+        "worst_pages": [{"inner_iou": round(v, 4), "id": i, "title": t} for v, i, t in worst[:5]],
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -410,11 +473,15 @@ def main() -> None:
         p.add_argument(
             "--yomitoku-python", type=Path, default=None, help="path to python with yomitoku installed"
         )
+    ann = sub.add_parser("annotations", help="score layout.analyze against human annotations.jsonl")
+    ann.add_argument("--annotations", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "codh":
         bench_codh(args)
-    else:
+    elif args.command == "scans":
         bench_scans(args)
+    else:
+        bench_annotations(args)
 
 
 if __name__ == "__main__":
