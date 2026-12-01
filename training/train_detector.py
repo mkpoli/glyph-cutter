@@ -1,8 +1,9 @@
 """Train the class-agnostic character detector and measure it.
 
-The data is the COCO split the training data build writes under `work/detector/`: one image entry per 1024x1024 tile,
-with the cached page it is cut from and the origin of the tile on that page, and one annotation per
-character box clipped to the tile, carrying `source_unit_id`. A tile is cut from the cached page at
+The data is the COCO split the training data build writes under `work/detector/`: one image entry
+per 1024x1024 tile, with the cached page it is cut from and the origin of the tile on that page,
+and one annotation per character box clipped to the tile, carrying `source_unit_id`. A tile is cut
+from the cached page at
 the recorded origin when the run reaches it and padded with white at the right and bottom, so the
 split stays small and a page is read once per epoch. Annotations marked `iscrowd` (the `unreadable`
 units) are not trained on, and a detection that lands in one is neither a hit nor a false positive.
@@ -529,8 +530,8 @@ def page_truth(tiles: list[Tile]) -> dict[str, np.ndarray]:
     """Ground truth of every page in page coordinates, one entry per source box.
 
     A source box that several tiles carry a clipped part of is counted once: the parts are joined,
-    which restores the box the training data build started from. A split without `source_unit_id` falls back to the
-    rounded page box, which counts a box that straddles a border once per tile.
+    which restores the box the training data build started from. A split without `source_unit_id`
+    falls back to the rounded page box, which counts a box that straddles a border once per tile.
     """
     pages: dict[str, dict[Any, list[float]]] = {}
     for tile in tiles:
