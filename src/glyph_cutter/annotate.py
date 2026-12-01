@@ -216,7 +216,7 @@ HTML_PAGE = r"""<!doctype html>
       <div><kbd>Enter</kbd> / <kbd>A</kbd> Save &amp; next</div>
       <div><kbd>X</kbd> Flag bad &amp; next</div>
       <div>
-        <kbd>1</kbd> Page &nbsp;<kbd>2</kbd> Inner 1 &nbsp;<kbd>3</kbd> Inner 2 &nbsp;<kbd>4</kbd> Gutter
+        <kbd>1</kbd> Page &nbsp;<kbd>2</kbd> Inner R &nbsp;<kbd>3</kbd> Inner L
       </div>
       <div><kbd>S</kbd> Toggle spread &nbsp;<kbd>R</kbd> Reset auto</div>
       <div><kbd>&larr;</kbd> / <kbd>&rarr;</kbd> Prev / Next</div>
@@ -328,7 +328,6 @@ function rebuildLayerButtons() {
     const key = rank < 8 ? `${rank + 2}: ` : "";
     layers.push([`inner${i}`, `${key}${innerLabel(i)}`, "inner"]);
   });
-  if (state.gutter_box) layers.push(["gutter", "G: Gutter", "gutter"]);
   for (const [key, label, cls] of layers) {
     const b = document.createElement("button");
     b.textContent = label;
@@ -409,7 +408,6 @@ function render() {
   ctx.fillRect(px+pw, py, cv.width-(px+pw), ph);
 
   drawBox(state.page_box, "#3b82f6", 3, activeLayer === "page", "Page");
-  if (state.gutter_box) drawBox(state.gutter_box, "#a855f7", 3, activeLayer === "gutter", "Gutter");
   state.inner_areas.forEach((b, i) => drawBox(b, "#22c55e", 3, activeLayer === `inner${i}`, innerLabel(i)));
 }
 

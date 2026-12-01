@@ -22,7 +22,7 @@ from PIL import Image, ImageDraw
 from .schema import Box, Detection, PageLayout
 
 WORK_MAX_SIDE = 1000
-SPREAD_ASPECT = 1.15
+SPREAD_ASPECT = 1.08
 
 
 def _resize_for_layout(rgb: np.ndarray) -> tuple[np.ndarray, float]:
@@ -77,16 +77,23 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
         return Box(0.0, 0.0, float(w), float(h))
 
     # Build a paper-like mask in Lab space (tolerant to aged paper shading, strict on black/grey beds
-    # and saturated colour bars).
+    # and saturated colour bars). Comparing against the outer-rim background colour separates neutral
+    # grey tables from warm aged paper even when absolute Lab distance is modest.
+    bg_lab = np.median(border_pixels, axis=0)
+    bg_paper_dist = float(np.linalg.norm(bg_lab - paper_lab))
     de = np.linalg.norm(lab - paper_lab, axis=2)
+    de_bg = np.linalg.norm(lab - bg_lab, axis=2)
     chroma_diff = np.hypot(lab[:, :, 1] - paper_lab[1], lab[:, :, 2] - paper_lab[2])
     lum_diff = paper_l - lum
-    paper_like = ((de < 26.0) & (chroma_diff < 18.0) & (lum_diff < 32.0)).astype(np.uint8)
+    paper_like = (de < 26.0) & (chroma_diff < 18.0) & (lum_diff < 32.0)
+    if bg_paper_dist > 10.0:
+        paper_like &= de < de_bg * 0.95
+    paper_like_u8 = paper_like.astype(np.uint8)
 
-    # Close across ink strokes and narrow binding shadows so the book forms one solid component.
+    # Close across ink strokes and narrow binding shadows so the book forms solid leaf component(s).
     k = max(5, int(round(min(h, w) * 0.025)) | 1)
     kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k, k))
-    closed = cv2.morphologyEx(paper_like, cv2.MORPH_CLOSE, kernel)
+    closed = cv2.morphologyEx(paper_like_u8, cv2.MORPH_CLOSE, kernel)
 
     # Open slightly to detach thin bridges to rulers or labels on the scanner bed.
     k_open = max(3, int(round(min(h, w) * 0.012)) | 1)
@@ -98,20 +105,21 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     if num_labels <= 1:
         return Box(0.0, 0.0, float(w), float(h))
 
-    # Pick the largest component (the physical book/page); require at least 20% of image area.
+    # Keep all substantial paper components (>= 12% of image area and >= 35% of largest component)
+    # so a dark spine shadow splitting a double-page spread never drops one of the two leaves.
     areas = stats[1:, cv2.CC_STAT_AREA]
-    best_idx = int(np.argmax(areas)) + 1
-    if areas[best_idx - 1] < 0.20 * w * h:
+    max_area = float(np.max(areas))
+    if max_area < 0.15 * w * h:
         return Box(0.0, 0.0, float(w), float(h))
 
-    mask = (labels == best_idx).astype(np.uint8)
-    # Trim noisy thin protrusions (e.g. stacked fore-edge shadows) via row/col occupancy >= 45%.
-    x, y, cw, ch = (
-        int(stats[best_idx, cv2.CC_STAT_LEFT]),
-        int(stats[best_idx, cv2.CC_STAT_TOP]),
-        int(stats[best_idx, cv2.CC_STAT_WIDTH]),
-        int(stats[best_idx, cv2.CC_STAT_HEIGHT]),
-    )
+    min_keep = max(0.12 * w * h, 0.35 * max_area)
+    kept_ids = [idx + 1 for idx, area in enumerate(areas) if float(area) >= min_keep]
+    mask = np.isin(labels, kept_ids).astype(np.uint8)
+
+    # Bounding box of kept leaf component(s), trimmed of thin protrusions via row/col occupancy.
+    ys_all, xs_all = np.where(mask > 0)
+    x, y = int(xs_all.min()), int(ys_all.min())
+    cw, ch = int(xs_all.max()) - x + 1, int(ys_all.max()) - y + 1
     sub = mask[y : y + ch, x : x + cw]
     col_cov = sub.mean(axis=0)
     row_cov = sub.mean(axis=1)
