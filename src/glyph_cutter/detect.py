@@ -382,9 +382,7 @@ class Detector:
         )
         found = []
         for box, score in self.boxes(resized):
-            mapped = _to_box(
-                np.asarray([box.x, box.y, box.x2, box.y2]) / scale, page.width, page.height
-            )
+            mapped = _to_box(np.asarray([box.x, box.y, box.x2, box.y2]) / scale, page.width, page.height)
             if mapped is not None:
                 found.append((mapped, score))
         return found
@@ -399,9 +397,7 @@ class Detector:
         whole = [
             (box, score)
             for box, score in found
-            if not any(
-                other.w * other.h > box.w * box.h and _share(box, other) >= PART for other, _ in found
-            )
+            if not any(other.w * other.h > box.w * box.h and _share(box, other) >= PART for other, _ in found)
         ]
         stands = [
             (box, score)
@@ -456,9 +452,7 @@ class Detector:
         boxes = boxes.astype(np.float32)
         boxes[:, 0::2] = np.clip(boxes[:, 0::2], 0.0, tile.w)
         boxes[:, 1::2] = np.clip(boxes[:, 1::2], 0.0, tile.h)
-        boxes, scores, _ = post_process(
-            boxes, scores, score=self.score, max_per_tile=self.max_per_tile
-        )
+        boxes, scores, _ = post_process(boxes, scores, score=self.score, max_per_tile=self.max_per_tile)
         return boxes.astype(np.float32), scores.astype(np.float32)
 
     def _output_names(self, outputs: Sequence[np.ndarray]) -> list[str]:

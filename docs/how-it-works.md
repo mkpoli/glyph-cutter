@@ -1,5 +1,25 @@
 # How it works
 
+## Page and book-border layout
+
+Before cutting a page without a transcription, `glyph_cutter.layout.analyze` separates the image
+into three tiers:
+
+1. **Outside book vs physical page (`page_box`)**: estimates the paper colour in CIE Lab space from
+   the interior of the scan, masks out dark scanner beds, grey tables, colour calibration bars,
+   rulers and library placards, and keeps the physical paper leaf or spread.
+2. **Double-page spreads and central gutter (`gutter_box`)**: on landscape pages (`w / h > 1.15`),
+   checks the central band for a continuous dark binding shadow running through both top and bottom
+   margins, splitting the spread into two leaves.
+3. **Book border (*kyōkaku* 匡郭) vs inner text area (`inner_areas`)**: extracts long straight
+   horizontal and vertical frame rules (single or double border) with directional morphological
+   filtering, anchors the left and right borders to the horizontal frame span so interior column
+   dividers (*kaisen*) are never mistaken for outer borders, and returns inner text boxes strictly
+   inside the frame—excluding outer margins, ownership seals and *hanshin* running titles.
+
+Pass `--no-layout` to `glyph-cutter cut` to disable this stage, or run `glyph-cutter layout` to
+inspect the detected zones and render debug overlays.
+
 ## Detect
 
 A page is cut into 1024 px tiles with 128 px of overlap, padded with white at the right and bottom
@@ -47,5 +67,4 @@ box and the square actually cut.
 It does not read the characters. A crop is one character only when the detector and the cutter are
 right; the manifest does not carry a transcription. It does not parse ruby, interlinear notes or
 column markers in a transcription: every non-space character becomes a token. It does not remove
-punctuation or decoration that the detector may have boxed, and it does not segment a page into text
-blocks.
+punctuation or decoration that sits inside the inner text frame.

@@ -33,6 +33,7 @@ glyph-cutter = "glyph_cutter.cli:app"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.12", "onnxruntime>=1.22"]
+train = ["scipy>=1.14", "pyyaml>=6", "torch>=2.5", "transformers>=4.48"]
 
 [build-system]
 requires = ["hatchling"]

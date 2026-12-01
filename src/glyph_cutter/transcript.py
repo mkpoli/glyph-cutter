@@ -43,8 +43,10 @@ def load(path: str | Path) -> list[Record]:
         if not isinstance(row, dict):
             raise TranscriptError(f"{file}:{number}: expected an object")
         box = row.get("box")
-        if not isinstance(box, list) or len(box) != 4 or not all(
-            isinstance(value, (int, float)) for value in box
+        if (
+            not isinstance(box, list)
+            or len(box) != 4
+            or not all(isinstance(value, (int, float)) for value in box)
         ):
             raise TranscriptError(f"{file}:{number}: box must be [x, y, w, h]")
         text = row.get("text")

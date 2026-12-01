@@ -1,0 +1,141 @@
+"""Tests for page, book-border and inner-area layout analysis."""
+
+from __future__ import annotations
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from glyph_cutter import layout
+from glyph_cutter.schema import Box, Detection
+
+
+def _paper_on_dark_bed(w: int = 800, h: int = 600) -> Image.Image:
+    """Synthetic manuscript on a black scanner bed with a white library placard and colour bar."""
+    arr = np.full((h, w, 3), 20, dtype=np.uint8)
+    # Paper leaf in the middle: x=140..680, y=50..500
+    arr[50:500, 140:680] = (232, 224, 198)
+    # White library label outside the book at the bottom
+    arr[535:565, 200:460] = (245, 245, 245)
+    # Saturated colour bar on the left outside the book
+    arr[250:320, 30:65] = (210, 40, 30)
+    arr[320:390, 30:65] = (30, 160, 50)
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+    # Add some dark text strokes inside the paper
+    for col in range(220, 620, 80):
+        for row in range(110, 430, 60):
+            draw.rectangle([col, row, col + 26, row + 30], fill=(35, 32, 28))
+    return img
+
+
+def _woodblock_page(w: int = 600, h: int = 900, *, double_border: bool = False) -> Image.Image:
+    """Synthetic woodblock page with dark scanner rim, kyokaku border, kaisen dividers and hanshin."""
+    arr = np.full((h, w, 3), 45, dtype=np.uint8)
+    # Physical paper: x=40..580, y=20..880
+    arr[20:880, 40:580] = (228, 218, 194)
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+
+    # Outer kyokaku border: x=85..535, y=150..810
+    draw.rectangle([85, 150, 535, 810], outline=(30, 28, 25), width=4)
+    if double_border:
+        draw.rectangle([94, 159, 526, 801], outline=(30, 28, 25), width=2)
+
+    # Interior vertical kaisen column dividers (must NOT be mistaken for outer border)
+    for x in (175, 265, 355, 445):
+        draw.line([(x, 155), (x, 805)], fill=(50, 48, 44), width=2)
+
+    # Characters inside columns
+    for col_x in (115, 205, 295, 385, 475):
+        for y in range(190, 760, 65):
+            draw.rectangle([col_x, y, col_x + 32, y + 36], fill=(32, 30, 28))
+
+    # Red ownership seal in top margin (outside kyokaku)
+    draw.rectangle([470, 55, 535, 125], outline=(190, 45, 40), width=4)
+    # Hanshin running title in left margin (outside kyokaku)
+    draw.rectangle([52, 300, 72, 460], fill=(40, 38, 35))
+    return img
+
+
+def _double_page_spread(w: int = 1000, h: int = 700) -> Image.Image:
+    """Synthetic landscape double-page spread on a grey table with central gutter and left kyokaku."""
+    arr = np.full((h, w, 3), 135, dtype=np.uint8)
+    # Spread paper: x=60..940, y=40..660
+    arr[40:660, 60:940] = (232, 224, 202)
+    # Dark vertical central gutter: x=492..508 across full height of spread
+    arr[40:660, 492:508] = (110, 104, 96)
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+    # Left leaf kyokaku: x=95..475, y=120..595
+    draw.rectangle([95, 120, 475, 595], outline=(30, 28, 25), width=4)
+    return img
+
+
+def test_excludes_outside_book_background_and_placards() -> None:
+    img = _paper_on_dark_bed()
+    res = layout.analyze(img)
+    assert not res.is_spread
+    assert not res.has_border
+    assert 125 <= res.page_box.x <= 155
+    assert 665 <= res.page_box.x2 <= 695
+    assert 35 <= res.page_box.y <= 65
+    assert 485 <= res.page_box.y2 <= 515
+    # Library placard at y=535..565 and colour bar at x=30..65 are strictly outside inner areas
+    assert not res.contains_box(Box(240, 540, 40, 20))
+    assert not res.contains_box(Box(32, 260, 30, 40))
+    # Text inside paper is retained
+    assert res.contains_box(Box(300, 200, 30, 30))
+
+
+def test_detects_single_and_double_kyokaku_without_chopping_kaisen() -> None:
+    for double_border in (False, True):
+        img = _woodblock_page(double_border=double_border)
+        res = layout.analyze(img)
+        assert res.has_border
+        assert len(res.inner_areas) == 1
+        inner = res.inner_areas[0]
+        # Must hug outer kyokaku (~85..535, ~150..810), NOT jump inward to kaisen at x=175
+        assert 82 <= inner.x <= 105
+        assert 515 <= inner.x2 <= 540
+        assert 148 <= inner.y <= 170
+        assert 790 <= inner.y2 <= 815
+        # Top ownership seal and left hanshin are excluded
+        assert not res.contains_box(Box(475, 60, 50, 55))
+        assert not res.contains_box(Box(52, 320, 20, 35))
+        # Leftmost column inside kyokaku is retained!
+        assert res.contains_box(Box(115, 250, 32, 36))
+
+
+def test_detects_double_page_spread_and_gutter() -> None:
+    img = _double_page_spread()
+    res = layout.analyze(img)
+    assert res.is_spread
+    assert res.gutter_box is not None
+    assert 480 <= res.gutter_box.centre[0] <= 520
+    assert len(res.inner_areas) == 2
+    assert res.has_border
+    left_inner = min(res.inner_areas, key=lambda b: b.x)
+    assert 92 <= left_inner.x <= 110
+    assert 118 <= left_inner.y <= 135
+
+
+def test_filter_detections_drops_outside_and_border_boxes() -> None:
+    img = _woodblock_page()
+    res = layout.analyze(img)
+    dets = [
+        Detection(Box(200, 300, 32, 36), 0.9),  # inside inner area -> keep
+        Detection(Box(480, 65, 45, 50), 0.8),  # top margin seal -> drop
+        Detection(Box(52, 340, 20, 30), 0.7),  # hanshin -> drop
+        Detection(Box(5, 5, 25, 25), 0.6),  # outside book -> drop
+    ]
+    kept = layout.filter_detections(dets, res)
+    assert len(kept) == 1
+    assert kept[0].box == Box(200, 300, 32, 36)
+
+
+def test_blank_white_page_graceful() -> None:
+    img = Image.new("RGB", (500, 700), (245, 240, 230))
+    res = layout.analyze(img)
+    assert res.page_box.w >= 480 and res.page_box.h >= 680
+    assert len(res.inner_areas) == 1
+    assert not res.has_border

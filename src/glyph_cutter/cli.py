@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from . import crop, models, segment, transcript
+from . import crop, layout, models, segment, transcript
 from .classify import Classifier
 from .cut import Cutter
 from .detect import Detector
@@ -22,7 +22,7 @@ app = typer.Typer(
     add_completion=False,
 )
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def _providers(device: str) -> list[str] | None:
@@ -75,9 +75,7 @@ def cut_book(
     models_dir: Annotated[
         Path | None, typer.Option("--models", help="directory holding the model files")
     ] = None,
-    fetch: Annotated[
-        bool, typer.Option("--fetch/--no-fetch", help="download missing model files")
-    ] = False,
+    fetch: Annotated[bool, typer.Option("--fetch/--no-fetch", help="download missing model files")] = False,
     dpi: Annotated[int, typer.Option(min=72, max=1200, help="PDF rendering resolution")] = 300,
     pages: Annotated[str | None, typer.Option(help="pages to read, e.g. 1-5,8")] = None,
     max_pages: Annotated[int | None, typer.Option(help="stop after this many pages")] = None,
@@ -97,6 +95,13 @@ def cut_book(
     device: Annotated[str, typer.Option(help="auto, cpu or cuda")] = "auto",
     sized: Annotated[
         bool, typer.Option("--sized/--no-sized", help="enlarge a page of small writing before detecting")
+    ] = True,
+    use_layout: Annotated[
+        bool,
+        typer.Option(
+            "--layout/--no-layout",
+            help="detect page, book borders and inner areas first, and cut only inside inner areas",
+        ),
     ] = True,
     accepted_only: Annotated[
         bool, typer.Option("--accepted/--all", help="lines mode: keep only accepted placements")
@@ -151,9 +156,32 @@ def cut_book(
             if mode == "page":
                 if cutter.framing is None:
                     raise RuntimeError(f"no frame.json in {directory}")
-                pieces = segment.ordered(
-                    segment.cut_page(detections, image, classifier, cutter.framing), reading
-                )
+                if use_layout:
+                    page_layout = layout.analyze(image)
+                    # Cut each inner area independently in reading order so spreads do not chain
+                    # columns across the central gutter.
+                    ordered_inners = sorted(
+                        page_layout.inner_areas,
+                        key=lambda b: -b.x if reading == "rtl" else b.x,
+                    )
+                    pieces = []
+                    for inner in ordered_inners:
+                        inner_dets = [
+                            d
+                            for d in detections
+                            if d.box.area > 0 and d.box.intersection(inner) / d.box.area >= 0.5
+                        ]
+                        if not inner_dets:
+                            continue
+                        pieces.extend(
+                            segment.ordered(
+                                segment.cut_page(inner_dets, image, classifier, cutter.framing), reading
+                            )
+                        )
+                else:
+                    pieces = segment.ordered(
+                        segment.cut_page(detections, image, classifier, cutter.framing), reading
+                    )
                 if not pieces:
                     typer.echo(f"{page.source.name} p{page.number}: no characters found", err=True)
                     skipped += 1
@@ -221,6 +249,7 @@ def cut_book(
                     "score": score,
                     "nms": nms,
                     "sized": sized,
+                    "layout": use_layout,
                     "accepted_only": accepted_only,
                 },
                 "models": models.describe(directory),
@@ -317,13 +346,57 @@ def _write_placement(
     return 1
 
 
+@app.command("layout")
+def inspect_layout(
+    inputs: Annotated[list[Path], typer.Argument(help="PDF, image, or directory of images")],
+    out: Annotated[Path, typer.Option(help="directory for layout.jsonl and optional overlays")] = Path(
+        "layout-out"
+    ),
+    dpi: Annotated[int, typer.Option(min=72, max=1200, help="PDF rendering resolution")] = 300,
+    pages: Annotated[str | None, typer.Option(help="pages to read, e.g. 1-5,8")] = None,
+    max_pages: Annotated[int | None, typer.Option(help="stop after this many pages")] = None,
+    overlay: Annotated[
+        bool, typer.Option("--overlay/--no-overlay", help="save debug layout overlays")
+    ] = True,
+) -> None:
+    """Detect outside-book areas, pages, book borders (kyokaku) and inner text areas."""
+    try:
+        selected = parse_pages(pages)
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+    out.mkdir(parents=True, exist_ok=True)
+    if overlay:
+        (out / "overlays").mkdir(parents=True, exist_ok=True)
+    manifest_path = out / "layout.jsonl"
+    count = 0
+    with manifest_path.open("w", encoding="utf-8") as handle:
+        for page in iter_pages(inputs, dpi=dpi, pages=selected, max_pages=max_pages):
+            count += 1
+            res = layout.analyze(page.image)
+            row = {
+                "source": str(page.source),
+                "source_id": page.source_id,
+                "page": page.number,
+                "page_size": list(res.page_size),
+                "is_spread": res.is_spread,
+                "has_border": res.has_border,
+                "page_box": list(res.page_box.rounded()),
+                "gutter_box": list(res.gutter_box.rounded()) if res.gutter_box else None,
+                "border_boxes": [list(b.rounded()) for b in res.border_boxes],
+                "inner_areas": [list(b.rounded()) for b in res.inner_areas],
+            }
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+            if overlay:
+                vis = layout.draw_debug(page.image, res)
+                vis.save(out / "overlays" / f"{page.source_id}_p{page.number:04d}.jpg", quality=88)
+    typer.echo(f"{count} pages -> {manifest_path}")
+
+
 @app.command("info")
 def info() -> None:
     """Print the version, the default model directory and the model checksums."""
     typer.echo(
-        json.dumps(
-            {"version": VERSION, "models": str(models.default_directory())}, ensure_ascii=False
-        )
+        json.dumps({"version": VERSION, "models": str(models.default_directory())}, ensure_ascii=False)
     )
     typer.echo(models.index())
 

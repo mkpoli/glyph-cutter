@@ -25,9 +25,7 @@ def ink_map(image) -> np.ndarray:
 
     grey = np.asarray(image.convert("L"))
     scale = max(1, min(grey.shape) // 400)
-    small = cv2.resize(
-        grey, (grey.shape[1] // scale, grey.shape[0] // scale), interpolation=cv2.INTER_AREA
-    )
+    small = cv2.resize(grey, (grey.shape[1] // scale, grey.shape[0] // scale), interpolation=cv2.INTER_AREA)
     side = min(small.shape[:2])
     ksize = min(31, side if side % 2 else side - 1)
     paper = cv2.medianBlur(small, max(3, ksize))
@@ -123,10 +121,7 @@ def columns_of(boxes: Sequence[Box], gap_ratio: float = GAP_RATIO, merge_ratio: 
     order = sorted(range(len(boxes)), key=lambda index: boxes[index].centre[0])
     runs: list[list[int]] = [[order[0]]]
     for index in order[1:]:
-        if (
-            boxes[index].centre[0] - boxes[runs[-1][-1]].centre[0]
-            <= width * gap_ratio
-        ):
+        if boxes[index].centre[0] - boxes[runs[-1][-1]].centre[0] <= width * gap_ratio:
             runs[-1].append(index)
         else:
             runs.append([index])

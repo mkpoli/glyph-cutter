@@ -611,10 +611,7 @@ def place(work: Work, weights: dict[str, float], framing: Logistic | None) -> li
             "before_cost": before.cost if before is not None and before.box is not None else FLOOR,
             "after_cost": after.cost if after is not None and after.box is not None else FLOOR,
             "between": float(
-                before is not None
-                and before.kind == "box"
-                and after is not None
-                and after.kind == "box"
+                before is not None and before.kind == "box" and after is not None and after.kind == "box"
             ),
             "line_cost": line_cost,
             "line_whole": whole,
@@ -683,20 +680,12 @@ def assign_page(lines: Sequence[Line], detections: Sequence[Detection]) -> dict[
     """Each line's own detections, by containment first and overlap second."""
     own: dict[str, list[Detection]] = {line.id: [] for line in lines}
     for detection in detections:
-        holders = [
-            line
-            for line in lines
-            if line.box is not None and line.box.contains(detection.centre)
-        ]
+        holders = [line for line in lines if line.box is not None and line.box.contains(detection.centre)]
         if holders:
             line = min(holders, key=lambda line: line.box.area)
             own[line.id].append(detection)
             continue
-        scored = [
-            (line.box.iou(detection.box), line)
-            for line in lines
-            if line.box is not None
-        ]
+        scored = [(line.box.iou(detection.box), line) for line in lines if line.box is not None]
         if not scored:
             continue
         score, line = max(scored, key=lambda pair: pair[0])

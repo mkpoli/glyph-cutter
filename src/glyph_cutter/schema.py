@@ -119,3 +119,46 @@ class Piece:
     kind: str
     probability: float
     detections: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Region:
+    """A labelled rectangular zone on a scanned page."""
+
+    kind: str  # "page", "leaf", "border", "gutter", "inner"
+    box: Box
+    confidence: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class PageLayout:
+    """Hierarchical layout of a scanned book page: outside -> page -> border -> inner areas."""
+
+    page_size: tuple[int, int]
+    page_box: Box
+    inner_areas: tuple[Box, ...]
+    border_boxes: tuple[Box, ...] = ()
+    gutter_box: Box | None = None
+    is_spread: bool = False
+    has_border: bool = False
+
+    def contains_box(self, box: Box, *, min_overlap: float = 0.5) -> bool:
+        """Whether at least `min_overlap` of `box` lies inside any inner text area."""
+        if not self.inner_areas:
+            return True
+        area = box.area
+        if area <= 0:
+            return False
+        best = max(box.intersection(inner) / area for inner in self.inner_areas)
+        return best >= min_overlap
+
+    def regions(self) -> list[Region]:
+        """All detected layout regions in coarse-to-fine order."""
+        out = [Region("page", self.page_box)]
+        if self.gutter_box is not None:
+            out.append(Region("gutter", self.gutter_box))
+        for box in self.border_boxes:
+            out.append(Region("border", box))
+        for box in self.inner_areas:
+            out.append(Region("inner", box))
+        return out

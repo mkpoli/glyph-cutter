@@ -113,14 +113,11 @@ def ensure(
             _download(name, directory, progress)
         absent = missing(directory)
     if absent:
-        raise FileNotFoundError(
-            f"missing {', '.join(absent)} in {directory}; run `glyph-cutter fetch`"
-        )
+        raise FileNotFoundError(f"missing {', '.join(absent)} in {directory}; run `glyph-cutter fetch`")
     bad = verified(directory)
     if bad:
         raise RuntimeError(
-            f"{', '.join(bad)} in {directory} does not match its SHA-256; "
-            "run `glyph-cutter fetch --force`"
+            f"{', '.join(bad)} in {directory} does not match its SHA-256; run `glyph-cutter fetch --force`"
         )
     return directory
 
