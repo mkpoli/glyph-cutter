@@ -83,18 +83,26 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     ):
         return Box(0.0, 0.0, float(w), float(h))
 
-    # Build a paper-like mask in Lab space. Comparing against the closest of the 4 outer-rim colours
-    # separates neutral grey tables (even with top-to-bottom lighting gradients) from warm paper.
+    # Build a paper-like mask in Lab space. Only use outer rims that are reasonably uniform
+    # (low std, not a colour bar or paper-with-ink touching the edge) as background references.
     de = np.linalg.norm(lab - paper_lab, axis=2)
     de_rims = [
-        np.linalg.norm(lab - rm, axis=2) for rm in rim_medians if float(np.linalg.norm(rm - paper_lab)) > 10.0
+        np.linalg.norm(lab - rm, axis=2)
+        for rim, rm in zip(rims, rim_medians, strict=True)
+        if float(np.linalg.norm(rm - paper_lab)) > 12.0 and float(np.std(rim[:, 0])) < 24.0
     ]
     chroma_diff = np.hypot(lab[:, :, 1] - paper_lab[1], lab[:, :, 2] - paper_lab[2])
     lum_diff = paper_l - lum
-    paper_like = (de < 26.0) & (chroma_diff < 18.0) & (lum_diff < 32.0)
+    # On dark scanner beds (L < 110), aged paper can vary widely in brightness/illustrations while
+    # still sitting far above the dark bed; relax Lab tolerances accordingly.
+    dark_bed = float(bg_lab[0]) < 110.0
+    max_de = 42.0 if dark_bed else 28.0
+    max_chroma = 26.0 if dark_bed else 18.0
+    max_lum_diff = 55.0 if dark_bed else 32.0
+    paper_like = (de < max_de) & (chroma_diff < max_chroma) & (lum_diff < max_lum_diff)
     if de_rims:
         min_de_bg = np.minimum.reduce(de_rims)
-        paper_like &= de < min_de_bg * 0.95
+        paper_like &= de < min_de_bg * (1.05 if dark_bed else 0.95)
     paper_like_u8 = paper_like.astype(np.uint8)
 
     # Close across ink strokes and narrow binding shadows so the book forms solid leaf component(s).
