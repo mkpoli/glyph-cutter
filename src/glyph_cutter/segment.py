@@ -27,8 +27,8 @@ from . import cut
 from .ink import TALL, ink_map
 from .schema import Box, Detection, Line, PageLayout, Piece
 
-MARGIN = 1.0
-MIN_PROBABILITY = 0.2
+MARGIN = 0.5
+MIN_PROBABILITY = 0.0
 DROP = 30.0
 ALIGN = 0.45
 SHORTEST = 1
@@ -244,7 +244,10 @@ def pieces_of(
             continue
         for piece in _pieces(column, framing, margin):
             own = alone.get(piece.detections[0]) if piece.kind == "box" and piece.detections else None
-            parts = _pieces(own, framing, margin) if own is not None else []
+            # An `alone-*` box already passed the aspect-ratio gate (`extent >= TALL[0] * breadth`),
+            # so split it without the column-level margin penalty to preserve multi-char splits on
+            # out-of-domain scripts (e.g. Kyujanggak land registers).
+            parts = _pieces(own, framing, 0.0) if own is not None else []
             pieces += parts if len(parts) > 1 else [piece]
     if min_probability > 0:
         pieces = [piece for piece in pieces if piece.probability >= min_probability]
