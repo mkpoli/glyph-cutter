@@ -169,3 +169,18 @@ def test_twin_inner_borders_split_soft_fold_spread() -> None:
     assert len(res.inner_areas) == 2
     # V-RTL order: right leaf first, left leaf second
     assert res.inner_areas[0].centre[0] > res.inner_areas[1].centre[0]
+
+
+def test_uneven_aged_scroll_touching_left_edge_on_dark_bed() -> None:
+    """Aged scroll with darker left half touching x=0 on a black bed keeps the full sheet."""
+    w, h = 900, 600
+    arr = np.full((h, w, 3), 18, dtype=np.uint8)
+    # Left half of scroll is darker aged paper touching x=0, right half is brighter cream paper
+    arr[40:540, 0:300] = (178, 174, 162)
+    arr[40:540, 300:720] = (212, 208, 196)
+    img = Image.fromarray(arr, mode="RGB")
+    res = layout.analyze(img)
+    assert res.page_box.x <= 25
+    assert 695 <= res.page_box.x2 <= 740
+    assert 25 <= res.page_box.y <= 55
+    assert 520 <= res.page_box.y2 <= 555
