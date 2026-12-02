@@ -139,3 +139,33 @@ def test_blank_white_page_graceful() -> None:
     assert res.page_box.w >= 480 and res.page_box.h >= 680
     assert len(res.inner_areas) == 1
     assert not res.has_border
+
+
+def test_narrow_pamphlet_on_dark_cutting_mat() -> None:
+    """A narrow folded document (~11% of image area) on a dark bed is isolated, not split as a spread."""
+    w, h = 900, 600
+    arr = np.full((h, w, 3), 25, dtype=np.uint8)
+    # Narrow vertical pamphlet: x=370..520 (150px), y=100..520 (420px) -> 11.6% of image area
+    arr[100:520, 370:520] = (232, 224, 198)
+    img = Image.fromarray(arr, mode="RGB")
+    res = layout.analyze(img)
+    assert not res.is_spread
+    assert len(res.inner_areas) == 1
+    assert 355 <= res.page_box.x <= 385
+    assert 505 <= res.page_box.x2 <= 535
+
+
+def test_twin_inner_borders_split_soft_fold_spread() -> None:
+    """A spread with twin inner kyokaku borders and a very faint fold still splits into 2 leaves."""
+    w, h = 1000, 700
+    arr = np.full((h, w, 3), 135, dtype=np.uint8)
+    arr[40:660, 60:940] = (232, 224, 202)
+    img = Image.fromarray(arr, mode="RGB")
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([95, 120, 470, 595], outline=(30, 28, 25), width=4)
+    draw.rectangle([530, 120, 905, 595], outline=(30, 28, 25), width=4)
+    res = layout.analyze(img)
+    assert res.is_spread
+    assert len(res.inner_areas) == 2
+    # V-RTL order: right leaf first, left leaf second
+    assert res.inner_areas[0].centre[0] > res.inner_areas[1].centre[0]

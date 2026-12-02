@@ -38,25 +38,24 @@ uv run python benchmarks/layout_bench.py scans --bench path/to/cut-bench --pages
 | Mean inner-area share of scan | 58.4% (41.6% non-text excluded) | — |
 | Layout speed (CPU, 4k–5.6k px scans) | 120.7 ms / page | ~1,000 ms / page (GPU) |
 
-### Human-annotated diverse historical scans (10 pages, 3-way comparison)
+### Human-annotated diverse historical scans (40 pages, 40 distinct books)
 
 ```sh
 uv run python benchmarks/layout_bench.py annotations \
     --annotations layout-annotations.jsonl \
-    --ndl-rtmdet path/to/rtmdet.onnx \
-    --yomitoku-python path/to/yomitoku/bin/python
+    --ndl-rtmdet path/to/rtmdet.onnx
 ```
 
-| System | Weights / Licence | Page IoU | Inner-Area IoU | Outside-Page Dets | Outside-Inner Dets | Speed / page |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| **`glyph-cutter` v0.2.1** (`layout.py`) | 0 MB (MIT) | **0.9355** | **0.8682** | 0 | 0 | **154.8 ms** (CPU) |
-| **NDL-Koten-OCR-Lite (`rtmdet.onnx`)** | 40 MB (CC BY 4.0) | — | **0.8862** (line hull) | **0** | **1** | 364.2 ms (CPU) |
-| **YomiToku 0.15.1** | ~2.6 GB VRAM (CC BY-NC-SA) | — | 0.7157 (region hull) | 55 | 70 | 3,880 ms (GPU) |
+| System | Weights / Licence | Page IoU | Inner-Area IoU | Spread Acc | Outside-Page Lines | Outside-Inner Lines | Speed / page |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **`glyph-cutter` v0.2.2** (`layout.py`) | 0 MB (MIT) | **0.9289** | **0.8680** | **95.0%** | **0** | **0** | **210.7 ms** (CPU) |
+| **`glyph-cutter` v0.2.1** (`layout.py`) | 0 MB (MIT) | 0.9332 | 0.8399 | 90.0% | 0 | 0 | 162.8 ms (CPU) |
+| **NDL-Koten-OCR-Lite (`rtmdet.onnx`)** | 40 MB (CC BY 4.0) | — | 0.8510 (line hull) | — | 32 | 50 | 359.3 ms (CPU) |
 
-- `glyph-cutter` reaches **100%** spread and woodblock-border accuracy (`mean_page_iou 0.9355`,
-  `mean_inner_iou 0.8682`) in 155 ms/page on CPU with zero extra weights—within 1.8 points of
-  NDL-Koten-OCR-Lite's 40 MB trained RTMDet model while far outperforming YomiToku on classical
-  scans.
+- On the first 10-page subset with YomiToku 0.15.1 included, YomiToku scored `0.7157` inner-hull IoU
+  with `55` outside-page and `70` outside-inner regions at `3,880 ms/page` (GPU).
+- `glyph-cutter` v0.2.2 surpasses NDL-Koten-OCR-Lite's 40 MB RTMDet model (`0.8680` vs `0.8510`)
+  at 1.7× the CPU speed with zero extra weights and explicit `page_box` + `inner_areas` separation.
 
 ## 2. Transcribed-line cutting (`cuts.py`)
 
