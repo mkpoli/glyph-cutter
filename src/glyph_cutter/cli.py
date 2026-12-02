@@ -103,6 +103,19 @@ def cut_book(
             help="detect page, book borders and inner areas first, and cut only inside inner areas",
         ),
     ] = True,
+    margin: Annotated[
+        float,
+        typer.Option(min=0.0, max=5.0, help="page mode: log-odds margin required to split/merge boxes"),
+    ] = segment.MARGIN,
+    min_prob: Annotated[
+        float,
+        typer.Option(
+            "--min-prob",
+            min=0.0,
+            max=1.0,
+            help="page mode: drop crops below this framing probability (0 keeps all)",
+        ),
+    ] = segment.MIN_PROBABILITY,
     accepted_only: Annotated[
         bool, typer.Option("--accepted/--all", help="lines mode: keep only accepted placements")
     ] = True,
@@ -164,12 +177,22 @@ def cut_book(
                         page_layout,
                         sized=sized,
                         reading=reading,
+                        margin=margin,
+                        min_probability=min_prob,
                     )
                 else:
                     found = detector.boxes_sized(image) if sized else detector.boxes(image)
                     detections = [Detection(box, value) for box, value in found]
                     pieces = segment.ordered(
-                        segment.cut_page(detections, image, classifier, cutter.framing), reading
+                        segment.cut_page(
+                            detections,
+                            image,
+                            classifier,
+                            cutter.framing,
+                            margin=margin,
+                            min_probability=min_prob,
+                        ),
+                        reading,
                     )
                 if not pieces:
                     typer.echo(f"{page.source.name} p{page.number}: no characters found", err=True)
@@ -241,6 +264,8 @@ def cut_book(
                     "nms": nms,
                     "sized": sized,
                     "layout": use_layout,
+                    "margin": margin,
+                    "min_prob": min_prob,
                     "accepted_only": accepted_only,
                 },
                 "models": models.describe(directory),

@@ -13,18 +13,14 @@ uv run python benchmarks/layout_bench.py scans --bench path/to/cut-bench --pages
 
 ### Held-out CODH test books (20 pages, 5,488 ground-truth characters, no transcription)
 
-| Book | GT in inner | Inner area | Baseline v0.1 P / R / F1 @0.5 | Base OutFP | Improved v0.2.1 P / R / F1 @0.5 | OutFP | YomiToku GT in regions (OutRegions) |
-| --- | ---: | ---: | --- | ---: | --- | ---: | --- |
-| うすゆき物語 | 100.0% | 62.0% | 0.811 / 0.911 / 0.858 | 24 | **0.925 / 0.915 / 0.920** | **3** | 100.0% (2) |
-| 料理物語 | 100.0% | 63.9% | 0.681 / 0.820 / 0.744 | 6 | **0.851 / 0.819 / 0.834** | **1** | 96.1% (1) |
-| 源氏物語 | 100.0% | 88.3% | 0.728 / 0.819 / 0.771 | 2 | **0.803 / 0.784 / 0.794** | **0** | 100.0% (0) |
-| 物類称呼 | 99.5% | 69.7% | 0.838 / 0.929 / 0.881 | 8 | **0.935 / 0.915 / 0.925** | **1** | 99.7% (10) |
-| **All** | **99.8%** | **71.0%** | **0.782 / 0.887 / 0.831** | **40** | **0.897 / 0.878 / 0.887** | **5** | **99.2% (13)** |
+| Mode | P / R / F1 @0.5 | OutFP | Kyujanggak 8p (Right / 100) | Best for |
+| --- | --- | ---: | ---: | --- |
+| Baseline v0.1 (`--no-layout --margin 0 --min-prob 0`) | 0.782 / 0.887 / 0.831 | 40 | 84.2 | Legacy baseline |
+| **v0.2 default (`--layout --margin 0.5 --min-prob 0`)** | **0.794 / 0.884 / 0.837** | **12** | **83.6** | All Sinosphere scripts (OOD-safe recall) |
+| **v0.2 high-precision (`--layout --margin 1.0 --min-prob 0.2`)** | **0.897 / 0.878 / 0.887** | **5** | 68.5 | In-domain Japanese *kuzushiji* / CODH |
 
-- Cropping to each `inner_area` before detection + calibrating `segment.MARGIN = 1.0` and
-  `MIN_PROBABILITY = 0.2` (tuned on CODH `val`, evaluated on held-out `test`) lifts precision by
-  **+11.5 points** (`0.782 → 0.897`), F1 by **+5.6 points** (`0.831 → 0.887`), and cuts
-  outside-frame false positives by **87.5%** (`40 → 5`).
+- `glyph-cutter` layout retains **99.8%** of CODH ground-truth characters inside `inner_areas` while
+  excluding **29.2%** of non-text scan area (YomiToku 0.15.1 covers 99.2% with 13 outside regions).
 - YomiToku (0.15.1) outputs paragraph/word regions rather than character boxes; its layout covers
   99.2% of CODH characters but emits 13 regions outside the text hull (ownership seals and *hanshin*
   running headers).
