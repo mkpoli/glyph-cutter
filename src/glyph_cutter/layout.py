@@ -39,9 +39,15 @@ def _resize_for_layout(rgb: np.ndarray) -> tuple[np.ndarray, float]:
     return small, scale
 
 
-def _detect_page_box(rgb: np.ndarray) -> Box:
-    """Locate the physical paper leaf or spread, excluding outside-book background and artifacts."""
+def _detect_page_box(rgb: np.ndarray) -> tuple[Box, bool]:
+    """Locate the physical paper leaf or spread, returning `(page_box, abstained)`.
+
+    Abstains (returning the full frame) when the outer rims already look like paper (including
+    modern white printed monograph pages with photographic plates) or when rim contrast is too weak
+    to trust a trim.
+    """
     h, w = rgb.shape[:2]
+    full = Box(0.0, 0.0, float(w), float(h))
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     lum = lab[:, :, 0]
 
@@ -57,6 +63,19 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     border_pixels = np.concatenate(rims, axis=0)
     bg_lab = np.median(border_pixels, axis=0)
     rim_medians = [np.median(r, axis=0) for r in rims]
+    rim_stds = [float(np.std(r[:, 0])) for r in rims]
+
+    # Mode A guard: pure-white modern printed monograph/PDF pages (e.g. photographic plates printed
+    # on digital white paper) have all 4 rims at pure white (L >= 250, std <= 4) — distinct from
+    # real white light-table studio photographs which have softer lighting falloff (L < 248, std > 4).
+    white_rims = sum(
+        float(rm[0]) >= 250.0
+        and float(np.hypot(rm[1] - 128.0, rm[2] - 128.0)) <= 4.0
+        and std <= 5.0
+        for rm, std in zip(rim_medians, rim_stds, strict=True)
+    )
+    if white_rims == 4:
+        return full, True
 
     # Estimate paper colour from bright-to-mid pixels in the interior (ignoring dark ink strokes).
     # When the outer rim is dark (e.g. black cutting mat with a narrow pamphlet inside), sample the
@@ -81,16 +100,17 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
         float(np.percentile(border_de, 70)) < 14.0
         and float(paper_l - np.percentile(border_pixels[:, 0], 30)) < 18.0
     ):
-        return Box(0.0, 0.0, float(w), float(h))
+        return full, True
 
     # Build a paper-like mask in Lab space. Only use outer rims that are reasonably uniform
     # (low std, not a colour bar or paper-with-ink touching the edge) as background references.
     de = np.linalg.norm(lab - paper_lab, axis=2)
-    de_rims = [
-        np.linalg.norm(lab - rm, axis=2)
-        for rim, rm in zip(rims, rim_medians, strict=True)
-        if float(np.linalg.norm(rm - paper_lab)) > 12.0 and float(np.std(rim[:, 0])) < 24.0
+    uniform_rim_medians = [
+        rm
+        for rm, std in zip(rim_medians, rim_stds, strict=True)
+        if float(np.linalg.norm(rm - paper_lab)) > 12.0 and std < 24.0
     ]
+    de_rims = [np.linalg.norm(lab - rm, axis=2) for rm in uniform_rim_medians]
     chroma_diff = np.hypot(lab[:, :, 1] - paper_lab[1], lab[:, :, 2] - paper_lab[2])
     lum_diff = paper_l - lum
     # On dark scanner beds (L < 110), aged paper can vary widely in brightness/illustrations while
@@ -100,9 +120,28 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
     max_chroma = 26.0 if dark_bed else 18.0
     max_lum_diff = 55.0 if dark_bed else 32.0
     paper_like = (de < max_de) & (chroma_diff < max_chroma) & (lum_diff < max_lum_diff)
-    if de_rims:
-        min_de_bg = np.minimum.reduce(de_rims)
+    min_de_bg = np.minimum.reduce(de_rims) if de_rims else None
+    if min_de_bg is not None:
         paper_like &= de < min_de_bg * (1.05 if dark_bed else 0.95)
+        # Mode B fix: on asymmetric spreads photographed on a neutral grey studio backdrop (e.g.
+        # bright modern lining paper beside an aged warm tan leaf), warm paper pixels clearly
+        # distinct from every neutral rim still belong to the book.
+        neutral_rims = [
+            rm for rm in uniform_rim_medians if float(np.hypot(rm[1] - 128.0, rm[2] - 128.0)) <= 6.0
+        ]
+        if not dark_bed and len(neutral_rims) >= 2:
+            rim_chroma_dist = np.minimum.reduce(
+                [np.hypot(lab[:, :, 1] - rm[1], lab[:, :, 2] - rm[2]) for rm in neutral_rims]
+            )
+            abs_chroma = np.hypot(lab[:, :, 1] - 128.0, lab[:, :, 2] - 128.0)
+            not_bg = (
+                (min_de_bg >= 13.0)
+                & (rim_chroma_dist >= 8.0)
+                & (abs_chroma <= 26.0)
+                & (lab[:, :, 2] >= 134.0)
+                & (lum >= 80.0)
+            )
+            paper_like |= not_bg
     paper_like_u8 = paper_like.astype(np.uint8)
 
     # Close across ink strokes and narrow binding shadows so the book forms solid leaf component(s).
@@ -118,14 +157,14 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
 
     num_labels, labels, stats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
     if num_labels <= 1:
-        return Box(0.0, 0.0, float(w), float(h))
+        return full, True
 
     # Keep all substantial paper components (>= 6% of image area and >= 35% of largest component)
     # so narrow folded pamphlets on large scanner beds and split double-page spreads both succeed.
     areas = stats[1:, cv2.CC_STAT_AREA]
     max_area = float(np.max(areas))
     if max_area < 0.06 * w * h:
-        return Box(0.0, 0.0, float(w), float(h))
+        return full, True
 
     min_keep = max(0.06 * w * h, 0.35 * max_area)
     kept_ids = [idx + 1 for idx, area in enumerate(areas) if float(area) >= min_keep]
@@ -145,8 +184,32 @@ def _detect_page_box(rgb: np.ndarray) -> Box:
         x_end = x + int(cols[-1]) + 1
         y_start = y + int(rows[0])
         y_end = y + int(rows[-1]) + 1
-        return Box(float(x_start), float(y_start), float(x_end - x_start), float(y_end - y_start))
-    return Box(float(x), float(y), float(cw), float(ch))
+    else:
+        x_start, y_start, x_end, y_end = x, y, x + cw, y + ch
+
+    # Mode C validator: if a trimmed top/bottom/side strip (> 5% of that dimension) is actually
+    # mostly paper matching the interior's paper colour (e.g. a blank upper headnote margin above a
+    # red kyokaku border when paper luminance is close to the studio backdrop), revert that edge.
+    if min_de_bg is not None and not dark_bed:
+        paper_strip_mask = (chroma_diff <= 10.0) & (np.abs(lum - paper_l) <= 22.0) & (min_de_bg >= 10.0)
+        if y_start > int(h * 0.05):
+            strip = paper_strip_mask[:y_start, x_start:x_end]
+            if strip.size and float(strip.mean()) >= 0.45:
+                y_start = 0
+        if h - y_end > int(h * 0.05):
+            strip = paper_strip_mask[y_end:, x_start:x_end]
+            if strip.size and float(strip.mean()) >= 0.45:
+                y_end = h
+        if x_start > int(w * 0.05):
+            strip = paper_strip_mask[y_start:y_end, :x_start]
+            if strip.size and float(strip.mean()) >= 0.45:
+                x_start = 0
+        if w - x_end > int(w * 0.05):
+            strip = paper_strip_mask[y_start:y_end, x_end:]
+            if strip.size and float(strip.mean()) >= 0.45:
+                x_end = w
+
+    return Box(float(x_start), float(y_start), float(x_end - x_start), float(y_end - y_start)), False
 
 
 def _detect_gutter(gray: np.ndarray, page: Box) -> Box | None:
@@ -450,15 +513,64 @@ def _scale_box(box: Box, inv: float, width: int, height: int) -> Box:
     return clipped if clipped is not None else Box(0.0, 0.0, float(width), float(height))
 
 
-def analyze(image: Image.Image) -> PageLayout:
-    """Analyze a scanned book image into outside-book, page, book-border, gutter and inner areas."""
+def _detect_plates(gray: np.ndarray) -> list[Box]:
+    """Detect photographic plate regions printed on a bright white modern page."""
+    h, w = gray.shape[:2]
+    non_white = (gray < 235).astype(np.uint8)
+    k = max(5, int(round(min(h, w) * 0.02)) | 1)
+    closed = cv2.morphologyEx(non_white, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (k, k)))
+    num_labels, _, stats, _ = cv2.connectedComponentsWithStats(closed, connectivity=8)
+    plates: list[Box] = []
+    min_area = 0.08 * w * h
+    for idx in range(1, num_labels):
+        area = float(stats[idx, cv2.CC_STAT_AREA])
+        if area < min_area:
+            continue
+        x = float(stats[idx, cv2.CC_STAT_LEFT])
+        y = float(stats[idx, cv2.CC_STAT_TOP])
+        pw = float(stats[idx, cv2.CC_STAT_WIDTH])
+        ph = float(stats[idx, cv2.CC_STAT_HEIGHT])
+        plates.append(Box(x, y, pw, ph))
+    plates.sort(key=lambda b: (b.y, -b.centre[0]))
+    return plates
+
+
+def analyze(image: Image.Image, *, profile: str = "auto") -> PageLayout:
+    """Analyze a scanned book image into outside-book, page, book-border, gutter and inner areas.
+
+    `profile` selects the page-detection mode:
+    - `"auto"`: detect outside-book rim, gutter and kyokaku borders automatically.
+    - `"full-frame"`: treat the entire image as `page_box` while still detecting gutter and borders.
+    - `"plates"`: treat the entire image as a modern white page and detect photographic plates as inner areas.
+    """
     width, height = image.size
     rgb_full = np.asarray(image.convert("RGB"))
     rgb, scale = _resize_for_layout(rgb_full)
     inv = 1.0 / scale
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
 
-    page_small = _detect_page_box(rgb)
+    if profile == "plates":
+        sh, sw = rgb.shape[:2]
+        page_small = Box(0.0, 0.0, float(sw), float(sh))
+        plates_small = _detect_plates(gray)
+        inner_areas = tuple(_scale_box(b, inv, width, height) for b in (plates_small or [page_small]))
+        return PageLayout(
+            page_size=(width, height),
+            page_box=Box(0.0, 0.0, float(width), float(height)),
+            inner_areas=inner_areas,
+            border_boxes=(),
+            gutter_box=None,
+            is_spread=False,
+            has_border=False,
+            page_abstained=True,
+        )
+
+    if profile == "full-frame":
+        sh, sw = rgb.shape[:2]
+        page_small, page_abstained = Box(0.0, 0.0, float(sw), float(sh)), True
+    else:
+        page_small, page_abstained = _detect_page_box(rgb)
+
     gutter_small = _detect_gutter(gray, page_small)
 
     leaves: list[tuple[Box, str | None]]
@@ -503,6 +615,7 @@ def analyze(image: Image.Image) -> PageLayout:
         gutter_box=gutter_box,
         is_spread=gutter_box is not None,
         has_border=any_border,
+        page_abstained=page_abstained,
     )
 
 

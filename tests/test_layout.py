@@ -184,3 +184,50 @@ def test_uneven_aged_scroll_touching_left_edge_on_dark_bed() -> None:
     assert 695 <= res.page_box.x2 <= 740
     assert 25 <= res.page_box.y <= 55
     assert 520 <= res.page_box.y2 <= 555
+
+
+def test_white_monograph_double_plates_abstain_and_plates_profile() -> None:
+    """Modern pure-white printed page with two stacked dark plates abstains in auto and finds 2 plates."""
+    w, h = 600, 900
+    arr = np.full((h, w, 3), 255, dtype=np.uint8)
+    arr[80:380, 70:530] = (145, 145, 145)
+    arr[480:780, 70:530] = (140, 140, 140)
+    img = Image.fromarray(arr, mode="RGB")
+
+    res_auto = layout.analyze(img)
+    assert res_auto.page_abstained
+    assert res_auto.page_box == Box(0.0, 0.0, float(w), float(h))
+
+    res_plates = layout.analyze(img, profile="plates")
+    assert res_plates.page_abstained
+    assert len(res_plates.inner_areas) == 2
+    assert res_plates.inner_areas[0].y < res_plates.inner_areas[1].y
+
+
+def test_asymmetric_bright_and_aged_spread_keeps_both_leaves() -> None:
+    """Spread pairing bright cream lining paper with aged warm tan leaf on grey studio bed keeps both."""
+    w, h = 1000, 680
+    arr = np.full((h, w, 3), 162, dtype=np.uint8)  # neutral grey studio backdrop
+    arr[60:610, 120:500] = (182, 165, 138)  # aged warm tan left leaf
+    arr[60:610, 500:880] = (232, 228, 212)  # bright cream right lining paper
+    img = Image.fromarray(arr, mode="RGB")
+    res = layout.analyze(img)
+    assert res.page_box.x <= 145
+    assert res.page_box.x2 >= 855
+
+
+def test_classify_box_typed_zones() -> None:
+    img = _woodblock_page()
+    res = layout.analyze(img)
+    assert res.classify_box(Box(200, 300, 32, 36)) == "inner"
+    assert res.classify_box(Box(475, 60, 40, 40)) == "head"
+    assert res.classify_box(Box(52, 320, 20, 35)) == "margin"
+    assert res.classify_box(Box(5, 5, 25, 25)) == "outside"
+
+
+def test_full_frame_profile_skips_page_trim() -> None:
+    img = _woodblock_page()
+    res = layout.analyze(img, profile="full-frame")
+    assert res.page_abstained
+    assert res.page_box == Box(0.0, 0.0, float(img.width), float(img.height))
+    assert res.has_border

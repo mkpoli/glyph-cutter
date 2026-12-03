@@ -130,6 +130,9 @@ class Region:
     confidence: float = 1.0
 
 
+ZONES = ("inner", "head", "foot", "margin", "gutter", "border", "outside")
+
+
 @dataclass(frozen=True, slots=True)
 class PageLayout:
     """Hierarchical layout of a scanned book page: outside -> page -> border -> inner areas."""
@@ -141,6 +144,7 @@ class PageLayout:
     gutter_box: Box | None = None
     is_spread: bool = False
     has_border: bool = False
+    page_abstained: bool = False
 
     def contains_box(self, box: Box, *, min_overlap: float = 0.5) -> bool:
         """Whether at least `min_overlap` of `box` lies inside any inner text area."""
@@ -151,6 +155,33 @@ class PageLayout:
             return False
         best = max(box.intersection(inner) / area for inner in self.inner_areas)
         return best >= min_overlap
+
+    def classify_box(self, box: Box, *, min_overlap: float = 0.5) -> str:
+        """Classify `box` into a typed layout zone (`inner`, `head`, `foot`, `margin`, `gutter`, `border`,
+        or `outside`)."""
+        area = box.area
+        if area <= 0:
+            return "outside"
+        if box.intersection(self.page_box) / area < min_overlap:
+            return "outside"
+        if self.inner_areas and self.contains_box(box, min_overlap=min_overlap):
+            return "inner"
+        if self.gutter_box is not None and box.intersection(self.gutter_box) / area >= 0.25:
+            return "gutter"
+        if self.border_boxes and any(box.intersection(b) / area >= 0.25 for b in self.border_boxes):
+            return "border"
+        if self.inner_areas:
+            cx, cy = box.centre
+            nearest = min(
+                self.inner_areas,
+                key=lambda inner: abs(cx - inner.centre[0]) + abs(cy - inner.centre[1]),
+            )
+            if cy < nearest.y:
+                return "head"
+            if cy > nearest.y2:
+                return "foot"
+            return "margin"
+        return "inner"
 
     def regions(self) -> list[Region]:
         """All detected layout regions in coarse-to-fine order."""
