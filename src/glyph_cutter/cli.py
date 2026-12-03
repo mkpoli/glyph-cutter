@@ -103,19 +103,29 @@ def cut_book(
             help="detect page, book borders and inner areas first, and cut only inside inner areas",
         ),
     ] = True,
+    style: Annotated[
+        str,
+        typer.Option(
+            help="page mode: script regularity route ('auto', 'kai', or 'cursive')",
+        ),
+    ] = "auto",
     margin: Annotated[
-        float,
-        typer.Option(min=0.0, max=5.0, help="page mode: log-odds margin required to split/merge boxes"),
-    ] = segment.MARGIN,
+        float | None,
+        typer.Option(
+            min=0.0,
+            max=5.0,
+            help="page mode: override log-odds margin required to split/merge boxes (default: by style)",
+        ),
+    ] = None,
     min_prob: Annotated[
-        float,
+        float | None,
         typer.Option(
             "--min-prob",
             min=0.0,
             max=1.0,
-            help="page mode: drop crops below this framing probability (0 keeps all)",
+            help="page mode: override framing probability cutoff (default: by style)",
         ),
-    ] = segment.MIN_PROBABILITY,
+    ] = None,
     accepted_only: Annotated[
         bool, typer.Option("--accepted/--all", help="lines mode: keep only accepted placements")
     ] = True,
@@ -179,6 +189,7 @@ def cut_book(
                         reading=reading,
                         margin=margin,
                         min_probability=min_prob,
+                        style=style,
                     )
                 else:
                     found = detector.boxes_sized(image) if sized else detector.boxes(image)
@@ -191,6 +202,7 @@ def cut_book(
                             cutter.framing,
                             margin=margin,
                             min_probability=min_prob,
+                            style=style,
                         ),
                         reading,
                     )
@@ -264,6 +276,7 @@ def cut_book(
                     "nms": nms,
                     "sized": sized,
                     "layout": use_layout,
+                    "style": style,
                     "margin": margin,
                     "min_prob": min_prob,
                     "accepted_only": accepted_only,

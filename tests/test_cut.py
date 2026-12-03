@@ -59,3 +59,36 @@ def test_reading_order_ltr_reads_top_to_bottom():
         Piece(Box(10, 0, 20, 20), "box", 0.9),
     ]
     assert [piece.box.y for piece in segment.ordered(pieces, "ltr")] == [0, 20]
+
+
+def test_detect_style_distinguishes_kai_from_cursive() -> None:
+    # Uniform near-square boxes -> Kai/regular print
+    kai_dets = [Detection(Box(100, i * 60, 48 + (i % 3), 48 + ((i + 1) % 3)), 0.9) for i in range(15)]
+    assert segment.detect_style(kai_dets) == "kai"
+    # Highly variable heights (vertical ligatures + wide kana) -> Cursive
+    cursive_dets = [
+        Detection(Box(100, i * 60, 44, 18 if i % 3 == 0 else (115 if i % 3 == 1 else 45)), 0.9)
+        for i in range(15)
+    ]
+    assert segment.detect_style(cursive_dets) == "cursive"
+
+
+def test_kai_max_parts_splits_four_character_box() -> None:
+    import numpy as np
+    from PIL import Image
+
+    # Build a synthetic vertical column of 4 stacked square ink glyphs inside one tall detection.
+    arr = np.full((260, 120, 3), 245, dtype=np.uint8)
+    for i in range(4):
+        y = 20 + i * 52
+        arr[y : y + 46, 36:84] = 20
+    img = Image.fromarray(arr, mode="RGB")
+    dets = [Detection(Box(34, 18, 52, 208), 0.9)]
+    cols_default = segment.columns_of(dets, img, max_parts=3)
+    cols_kai = segment.columns_of(dets, img, max_parts=6)
+    alone_default = next(c for c in cols_default if c.work.line_id == "alone-0")
+    alone_kai = next(c for c in cols_kai if c.work.line_id == "alone-0")
+    assert len(alone_default.work.cells) == 3
+    assert len(alone_kai.work.cells) == 4
+    # Whole box span covering all 4 parts must still be present alongside part spans.
+    assert any(span.kind == "box" and span.cells == 4 for span in alone_kai.work.spans)
