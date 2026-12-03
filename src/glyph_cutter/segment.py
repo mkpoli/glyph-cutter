@@ -34,6 +34,27 @@ ALIGN = 0.45
 SHORTEST = 1
 INNER_PAD = 8
 
+# Regularity threshold separating Kai / regular-print scripts (low aspect-ratio spread) from
+# cursive / kuzushiji scripts (wide vertical ligatures and variable character heights).
+KAI_AR_STD = 0.43
+STYLE_DEFAULTS: dict[str, tuple[float, float, int]] = {
+    # (margin, min_probability, max_parts)
+    "kai": (0.0, 0.0, 6),
+    "cursive": (1.0, 0.2, 3),
+}
+
+
+def detect_style(detections: Sequence[Detection]) -> str:
+    """Classify a page's script regularity as `'kai'` (regular/grid) or `'cursive'` (kuzushiji)."""
+    log_ar = [
+        math.log(det.box.h / det.box.w)
+        for det in detections
+        if det.box.w > 0 and det.box.h > 0
+    ]
+    if len(log_ar) < 10:
+        return "cursive"
+    return "kai" if float(np.std(log_ar)) < KAI_AR_STD else "cursive"
+
 
 @dataclass
 class Column:
@@ -61,7 +82,7 @@ def _centre(box: Box) -> float:
     return box.x + box.w / 2
 
 
-def columns_of(detections: Sequence[Detection], image) -> list[Column]:
+def columns_of(detections: Sequence[Detection], image, *, max_parts: int = 3) -> list[Column]:
     """The page's detections as columns of cells, then every long or wide box as a line of its own."""
     if not detections:
         return []
@@ -78,6 +99,7 @@ def columns_of(detections: Sequence[Detection], image) -> list[Column]:
             detections,
             ink,
             sizes,
+            max_parts=max_parts,
         )
         for number, group in enumerate(columns(boxes, size))
     ]
@@ -87,7 +109,15 @@ def columns_of(detections: Sequence[Detection], image) -> list[Column]:
             continue
         for vertical, extent, breadth in ((True, box.h, box.w), (False, box.w, box.h)):
             if extent >= TALL[0] * breadth:
-                alone = _column(f"alone-{index}", vertical, [index], detections, ink, (breadth, breadth))
+                alone = _column(
+                    f"alone-{index}",
+                    vertical,
+                    [index],
+                    detections,
+                    ink,
+                    (breadth, breadth),
+                    max_parts=max_parts,
+                )
                 if len(alone.work.cells) > 1:
                     found.append(alone)
     return found
@@ -100,11 +130,13 @@ def _column(
     detections: Sequence[Detection],
     ink: np.ndarray,
     sizes: tuple[float, float],
+    *,
+    max_parts: int = 3,
 ) -> Column:
     line = Line(id=name, text="", vertical=vertical, box=None)
     frame = cut.Frame(vertical, ink)
     own = [detections[index] for index in members]
-    cells, line_sizes = cut.cells_of(line, own, frame, sizes)
+    cells, line_sizes = cut.cells_of(line, own, frame, sizes, max_parts=max_parts)
     work = cut.Work(
         line_id=name,
         tokens=[],
@@ -158,11 +190,21 @@ def cut_page(
     framing: cut.Logistic,
     *,
     refiner: Any = None,
-    margin: float = MARGIN,
-    min_probability: float = MIN_PROBABILITY,
+    margin: float | None = None,
+    min_probability: float | None = None,
+    style: str = "auto",
 ) -> list[Piece]:
-    """The character boxes of a page with no transcription."""
-    found = columns_of(detections, image)
+    """The character boxes of a page with no transcription.
+
+    When `style == "auto"`, classifies the page as `'kai'` (regular/grid) or `'cursive'`
+    (kuzushiji) from box aspect-ratio regularity (`detect_style`) and selects the matching
+    `(margin, min_probability, max_parts)` defaults unless explicitly overridden.
+    """
+    resolved = detect_style(detections) if style == "auto" else style
+    default_margin, default_min_prob, max_parts = STYLE_DEFAULTS.get(resolved, (MARGIN, MIN_PROBABILITY, 3))
+    eff_margin = default_margin if margin is None else margin
+    eff_min_prob = default_min_prob if min_probability is None else min_probability
+    found = columns_of(detections, image, max_parts=max_parts)
     cut.read(
         [column.work for column in found],
         image,
@@ -170,7 +212,7 @@ def cut_page(
         refiner=refiner,
         neutral=cut.neutral_quality(framing),
     )
-    return pieces_of(found, framing, margin=margin, min_probability=min_probability)
+    return pieces_of(found, framing, margin=eff_margin, min_probability=eff_min_prob)
 
 
 def cut_inner_areas(
@@ -183,8 +225,9 @@ def cut_inner_areas(
     sized: bool = True,
     reading: str = "rtl",
     refiner: Any = None,
-    margin: float = MARGIN,
-    min_probability: float = MIN_PROBABILITY,
+    margin: float | None = None,
+    min_probability: float | None = None,
+    style: str = "auto",
 ) -> list[Piece]:
     """Detect and cut characters directly inside each cropped inner text area of `page_layout`.
 
@@ -224,6 +267,7 @@ def cut_inner_areas(
             refiner=refiner,
             margin=margin,
             min_probability=min_probability,
+            style=style,
         )
         pieces.extend(ordered(area_pieces, reading))
     return pieces

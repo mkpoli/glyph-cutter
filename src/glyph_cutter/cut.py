@@ -157,6 +157,8 @@ def cells_of(
     detections: Sequence[Detection],
     frame: Frame,
     sizes: tuple[float, float],
+    *,
+    max_parts: int = 3,
 ) -> tuple[list[Cell], tuple[float, float]]:
     """A line's cells in reading order and the median extent of its characters."""
     if not detections:
@@ -212,7 +214,9 @@ def cells_of(
             if 2 <= len(parts) <= RUN and all(_stacked(a, b) for a, b in itertools.pairwise(parts)):
                 cells += parts
             else:
-                cells += detection_cells(frame, along, across, detections[index].score, index, number, height)
+                cells += detection_cells(
+                    frame, along, across, detections[index].score, index, number, height, max_parts=max_parts
+                )
             cursor = max(cursor or along[1], along[1])
         if (
             limits is not None
@@ -225,11 +229,24 @@ def cells_of(
 
 
 def detection_cells(
-    frame: Frame, along, across, score: float, index: int, column: int, height: float
+    frame: Frame,
+    along,
+    across,
+    score: float,
+    index: int,
+    column: int,
+    height: float,
+    *,
+    max_parts: int = 3,
 ) -> list[Cell]:
-    """A detection as one cell, or as its parts when it is long enough for two or three characters."""
+    """A detection as one cell, or as its parts when it is long enough for multiple characters."""
     tall = (along[1] - along[0]) / max(1.0, height)
-    parts = 3 if tall >= TALL[1] else 2 if tall >= TALL[0] else 1
+    if tall < TALL[0]:
+        parts = 1
+    elif max_parts > 3 and tall >= TALL[1]:
+        parts = min(max_parts, max(3, round(tall)))
+    else:
+        parts = 3 if tall >= TALL[1] else 2
     whole = [
         Cell(along=along, across=across, source="detection", score=score, detection=index, column=column)
     ]
@@ -268,7 +285,8 @@ def spans_of(cells: Sequence[Cell], sizes: tuple[float, float]) -> list[Span]:
     height = sizes[0]
     spans = []
     for start in range(len(cells)):
-        for end in range(start + 1, min(len(cells), start + RUN) + 1):
+        limit = max(RUN, cells[start].parts)
+        for end in range(start + 1, min(len(cells), start + limit) + 1):
             run = cells[start:end]
             if run[-1].column != run[0].column or (len(run) > 1 and not _stacked(run[-2], run[-1])):
                 break
