@@ -92,3 +92,33 @@ def test_kai_max_parts_splits_four_character_box() -> None:
     assert len(alone_kai.work.cells) == 4
     # Whole box span covering all 4 parts must still be present alongside part spans.
     assert any(span.kind == "box" and span.cells == 4 for span in alone_kai.work.spans)
+
+
+def test_per_column_style_routing_mixed_page() -> None:
+    import numpy as np
+    from PIL import Image
+
+    # Mixed page: right column is regular Kai (10 near-square boxes), left column is cursive,
+    # and a short 3-box column inherits the page style.
+    kai_col = [Detection(Box(400, 40 + i * 55, 46, 46 + (i % 2)), 0.9) for i in range(10)]
+    cursive_col = [
+        Detection(Box(200, 40 + i * 55, 44, 16 if i % 3 == 0 else (110 if i % 3 == 1 else 44)), 0.9)
+        for i in range(10)
+    ]
+    short_col = [Detection(Box(60, 40 + i * 55, 46, 46), 0.9) for i in range(3)]
+    all_dets = kai_col + cursive_col + short_col
+    page_style = segment.detect_style(all_dets)
+    assert page_style == "cursive"
+
+    assert segment.detect_column_style(kai_col, page_style=page_style) == "kai"
+    assert segment.detect_column_style(cursive_col, page_style=page_style) == "cursive"
+    assert segment.detect_column_style(short_col, page_style=page_style) == page_style
+
+    img = Image.fromarray(np.full((700, 500, 3), 245, dtype=np.uint8), mode="RGB")
+    cols = [
+        c
+        for c in segment.columns_of(all_dets, img, style="auto")
+        if c.work.line_id.startswith("column-")
+    ]
+    styles_by_x = {round(all_dets[c.members[0]].box.x): c.style for c in cols}
+    assert styles_by_x == {400: "kai", 200: "cursive", 60: "cursive"}

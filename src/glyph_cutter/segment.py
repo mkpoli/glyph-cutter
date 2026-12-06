@@ -37,6 +37,8 @@ INNER_PAD = 8
 # Regularity threshold separating Kai / regular-print scripts (low aspect-ratio spread) from
 # cursive / kuzushiji scripts (wide vertical ligatures and variable character heights).
 KAI_AR_STD = 0.43
+COLUMN_KAI_AR_STD = 0.35
+COLUMN_STYLE_MIN_BOXES = 8
 STYLE_DEFAULTS: dict[str, tuple[float, float, int]] = {
     # (margin, min_probability, max_parts)
     "kai": (0.0, 0.0, 6),
@@ -56,6 +58,34 @@ def detect_style(detections: Sequence[Detection]) -> str:
     return "kai" if float(np.std(log_ar)) < KAI_AR_STD else "cursive"
 
 
+def detect_column_style(
+    detections: Sequence[Detection],
+    *,
+    page_style: str,
+    min_boxes: int = COLUMN_STYLE_MIN_BOXES,
+    kai_ar_std: float = COLUMN_KAI_AR_STD,
+) -> str:
+    """Upgrade regular Kai columns on a cursive-majority page while keeping Kai pages OOD-safe.
+
+    On a Kai page, a column containing merged multi-character boxes has high `std(log(h/w))`
+    precisely because boxes are merged, not because the script is cursive; downgrading such a
+    column to `cursive` (`min_probability=0.2`) would drop out-of-domain Hanzi. On a cursive
+    page, however, a column with at least `min_boxes` boxes and very uniform aspect ratios
+    (`std(log(h/w)) < kai_ar_std`) is a printed/Kai column (e.g. headwords or headers) and
+    routes to `'kai'`.
+    """
+    if page_style == "kai":
+        return "kai"
+    log_ar = [
+        math.log(det.box.h / det.box.w)
+        for det in detections
+        if det.box.w > 0 and det.box.h > 0
+    ]
+    if len(log_ar) < min_boxes:
+        return page_style
+    return "kai" if float(np.std(log_ar)) < kai_ar_std else page_style
+
+
 @dataclass
 class Column:
     """A run of the page's detections read as one line, down the page or across one box."""
@@ -63,6 +93,7 @@ class Column:
     work: cut.Work
     members: list[int]
     held: dict[int, list[int]]
+    style: str = "cursive"
 
 
 def columns(boxes: Sequence[Box], size: float) -> list[list[Box]]:
@@ -82,7 +113,13 @@ def _centre(box: Box) -> float:
     return box.x + box.w / 2
 
 
-def columns_of(detections: Sequence[Detection], image, *, max_parts: int = 3) -> list[Column]:
+def columns_of(
+    detections: Sequence[Detection],
+    image,
+    *,
+    max_parts: int | None = None,
+    style: str = "auto",
+) -> list[Column]:
     """The page's detections as columns of cells, then every long or wide box as a line of its own."""
     if not detections:
         return []
@@ -91,22 +128,36 @@ def columns_of(detections: Sequence[Detection], image, *, max_parts: int = 3) ->
     boxes = [detection.box for detection in detections]
     position = {id(box): index for index, box in enumerate(boxes)}
     size = statistics.median(max(box.w, box.h) for box in boxes)
-    found = [
-        _column(
-            f"column-{number}",
-            True,
-            [position[id(box)] for box in group],
-            detections,
-            ink,
-            sizes,
-            max_parts=max_parts,
+    page_style = detect_style(detections) if style == "auto" else style
+    found: list[Column] = []
+    member_style: dict[int, str] = {}
+    for number, group in enumerate(columns(boxes, size)):
+        members = [position[id(box)] for box in group]
+        col_dets = [detections[idx] for idx in members]
+        col_style = detect_column_style(col_dets, page_style=page_style) if style == "auto" else page_style
+        default_parts = STYLE_DEFAULTS.get(col_style, (MARGIN, MIN_PROBABILITY, 3))[2]
+        col_max_parts = default_parts if max_parts is None else max_parts
+        for idx in members:
+            member_style[idx] = col_style
+        found.append(
+            _column(
+                f"column-{number}",
+                True,
+                members,
+                detections,
+                ink,
+                sizes,
+                max_parts=col_max_parts,
+                style=col_style,
+            )
         )
-        for number, group in enumerate(columns(boxes, size))
-    ]
     inside = {index for column in found for held in column.held.values() for index in held}
     for index, box in enumerate(boxes):
         if index in inside:
             continue
+        col_style = member_style.get(index, page_style)
+        default_parts = STYLE_DEFAULTS.get(col_style, (MARGIN, MIN_PROBABILITY, 3))[2]
+        col_max_parts = default_parts if max_parts is None else max_parts
         for vertical, extent, breadth in ((True, box.h, box.w), (False, box.w, box.h)):
             if extent >= TALL[0] * breadth:
                 alone = _column(
@@ -116,7 +167,8 @@ def columns_of(detections: Sequence[Detection], image, *, max_parts: int = 3) ->
                     detections,
                     ink,
                     (breadth, breadth),
-                    max_parts=max_parts,
+                    max_parts=col_max_parts,
+                    style=col_style,
                 )
                 if len(alone.work.cells) > 1:
                     found.append(alone)
@@ -132,6 +184,7 @@ def _column(
     sizes: tuple[float, float],
     *,
     max_parts: int = 3,
+    style: str = "cursive",
 ) -> Column:
     line = Line(id=name, text="", vertical=vertical, box=None)
     frame = cut.Frame(vertical, ink)
@@ -148,7 +201,7 @@ def _column(
         sizes=line_sizes,
     )
     held = {members[outer]: [members[inner] for inner in inners] for outer, inners in cut.nested(own).items()}
-    return Column(work=work, members=members, held=held)
+    return Column(work=work, members=members, held=held, style=style)
 
 
 def choose(work: cut.Work, framing: cut.Logistic, *, margin: float = MARGIN) -> list[tuple[cut.Span, float]]:
@@ -196,15 +249,11 @@ def cut_page(
 ) -> list[Piece]:
     """The character boxes of a page with no transcription.
 
-    When `style == "auto"`, classifies the page as `'kai'` (regular/grid) or `'cursive'`
-    (kuzushiji) from box aspect-ratio regularity (`detect_style`) and selects the matching
-    `(margin, min_probability, max_parts)` defaults unless explicitly overridden.
+    When `style == "auto"`, classifies the page and each column (`detect_style` +
+    `detect_column_style`) as `'kai'` (regular/grid) or `'cursive'` (kuzushiji) and selects the
+    matching `(margin, min_probability, max_parts)` defaults per column unless explicitly overridden.
     """
-    resolved = detect_style(detections) if style == "auto" else style
-    default_margin, default_min_prob, max_parts = STYLE_DEFAULTS.get(resolved, (MARGIN, MIN_PROBABILITY, 3))
-    eff_margin = default_margin if margin is None else margin
-    eff_min_prob = default_min_prob if min_probability is None else min_probability
-    found = columns_of(detections, image, max_parts=max_parts)
+    found = columns_of(detections, image, style=style)
     cut.read(
         [column.work for column in found],
         image,
@@ -212,7 +261,7 @@ def cut_page(
         refiner=refiner,
         neutral=cut.neutral_quality(framing),
     )
-    return pieces_of(found, framing, margin=eff_margin, min_probability=eff_min_prob)
+    return pieces_of(found, framing, margin=margin, min_probability=min_probability)
 
 
 def cut_inner_areas(
@@ -277,8 +326,8 @@ def pieces_of(
     found: Sequence[Column],
     framing: cut.Logistic,
     *,
-    margin: float = MARGIN,
-    min_probability: float = MIN_PROBABILITY,
+    margin: float | None = None,
+    min_probability: float | None = None,
 ) -> list[Piece]:
     """The boxes chosen in columns the models have read."""
     alone = {column.members[0]: column for column in found if column.work.line_id.startswith("alone-")}
@@ -286,15 +335,20 @@ def pieces_of(
     for column in found:
         if column.work.line_id.startswith("alone-"):
             continue
-        for piece in _pieces(column, framing, margin):
+        col_margin, col_min_prob, _ = STYLE_DEFAULTS.get(column.style, (MARGIN, MIN_PROBABILITY, 3))
+        eff_margin = col_margin if margin is None else margin
+        eff_min_prob = col_min_prob if min_probability is None else min_probability
+        col_pieces: list[Piece] = []
+        for piece in _pieces(column, framing, eff_margin):
             own = alone.get(piece.detections[0]) if piece.kind == "box" and piece.detections else None
             # An `alone-*` box already passed the aspect-ratio gate (`extent >= TALL[0] * breadth`),
             # so split it without the column-level margin penalty to preserve multi-char splits on
             # out-of-domain scripts (e.g. Kyujanggak land registers).
             parts = _pieces(own, framing, 0.0) if own is not None else []
-            pieces += parts if len(parts) > 1 else [piece]
-    if min_probability > 0:
-        pieces = [piece for piece in pieces if piece.probability >= min_probability]
+            col_pieces += parts if len(parts) > 1 else [piece]
+        if eff_min_prob > 0:
+            col_pieces = [piece for piece in col_pieces if piece.probability >= eff_min_prob]
+        pieces.extend(col_pieces)
     return pieces
 
 
