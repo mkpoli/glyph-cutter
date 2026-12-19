@@ -53,20 +53,20 @@ def _strip_bounds(gray: np.ndarray, line: Line, pad: int) -> tuple[int, int, int
     return x1, y1, x2, y2
 
 
-def _pitches(line: Line, span_len: int, mask: np.ndarray, line_cross: float) -> tuple[float, float]:
-    """Return `(pitch, warichu_pitch)` for normal segmentation and warichū detection.
+def _line_pitch(line: Line, span_len: int, mask: np.ndarray, line_cross: float) -> float:
+    """Return the character pitch used for segmentation and warichū detection.
 
-    The text-derived pitch counts warichū half-glyphs as full cells and can therefore shrink
-    below the main column pitch. Warichū detection uses the wider main-column estimate.
+    On vertical lines the text count includes warichū half-glyphs as full cells, which can shrink
+    the text-derived pitch below the main column pitch. The main-column estimate (at least the
+    trimmed horizontal ink extent) is used there so a main glyph is not split in two.
     """
     n_chars = len(line.text.strip())
     est_pitch = (span_len / n_chars) if n_chars >= 2 else line_cross
     pitch = max(12.0, min(line_cross * 1.35, est_pitch))
     if not line.vertical:
-        return pitch, pitch
+        return pitch
     ix1, ix2 = _trim_edge_bleed(mask, pitch)
-    warichu_pitch = max(12.0, min(line_cross * 1.35, max(est_pitch, float(ix2 - ix1))))
-    return pitch, warichu_pitch
+    return max(12.0, min(line_cross * 1.35, max(est_pitch, float(ix2 - ix1))))
 
 
 def _extract_1d_runs(proj: np.ndarray) -> list[list[int]]:
@@ -241,6 +241,20 @@ def _peel_vertical_paren_arc(sub: np.ndarray, pitch: float) -> tuple[int, int]:
     return trim_top, trim_bot
 
 
+def _has_split_evidence(proj: np.ndarray, segments: list[tuple[int, int]]) -> bool:
+    """Whether a sub-column has an ink gap or a marked valley between two stacked glyphs."""
+    for (a1, b1), (a2, b2) in itertools.pairwise(segments):
+        if a2 > b1:
+            return True
+        boundary = min(b1, len(proj) - 1)
+        valley = float(proj[boundary])
+        left_peak = float(proj[a1 : b1 + 1].max()) if b1 >= a1 else 0.0
+        right_peak = float(proj[a2 : b2 + 1].max()) if b2 >= a2 else 0.0
+        if min(left_peak, right_peak) > 0 and valley <= 0.60 * min(left_peak, right_peak):
+            return True
+    return False
+
+
 def _find_warichu_split_x(sub: np.ndarray, pitch: float) -> tuple[int, bool, int, int] | None:
     """Detect a vertical double-column warichū slice purely from pixels.
 
@@ -280,20 +294,28 @@ def _find_warichu_split_x(sub: np.ndarray, pitch: float) -> tuple[int, bool, int
     if min(w_left, w_right) / max(w_left, w_right) < 0.42:
         return None
 
-    # Case A: Merged multi-row warichū block (strictly taller than one kanji, with >= 2 stacked
-    # half-size glyphs in BOTH left and right sub-columns; never triggers on single kanji like 海/距/橋).
-    if h >= 1.25 * pitch:
+    # Case A: Merged multi-row warichū block with >= 2 stacked half-size glyphs in BOTH left
+    # and right sub-columns; never triggers on a single left-right kanji like 海/距/橋.
+    # A block taller than one kanji is strong evidence. Between 0.95 and 1.25 pitch a single
+    # kanji is ambiguous, so require an ink gap or marked valley in both sub-columns before
+    # treating two touching rows as warichū.
+    if h >= 0.95 * pitch:
         half_pitch = max(10.0, 0.52 * pitch)
-        l_runs = _merge_and_split_runs(
-            _extract_1d_runs(left.sum(axis=1)), left.sum(axis=1), half_pitch, split_ratio=1.65
-        )
-        r_runs = _merge_and_split_runs(
-            _extract_1d_runs(right.sum(axis=1)), right.sum(axis=1), half_pitch, split_ratio=1.65
-        )
+        l_proj = left.sum(axis=1)
+        r_proj = right.sum(axis=1)
+        l_runs = _merge_and_split_runs(_extract_1d_runs(l_proj), l_proj, half_pitch, split_ratio=1.65)
+        r_runs = _merge_and_split_runs(_extract_1d_runs(r_proj), r_proj, half_pitch, split_ratio=1.65)
         if len(l_runs) >= 2 and len(r_runs) >= 2:
             l_med = median([b - a for a, b in l_runs])
             r_med = median([b - a for a, b in r_runs])
-            if 0.25 * pitch <= l_med <= 0.75 * pitch and 0.25 * pitch <= r_med <= 0.75 * pitch:
+            if (
+                0.25 * pitch <= l_med <= 0.75 * pitch
+                and 0.25 * pitch <= r_med <= 0.75 * pitch
+                and (
+                    h >= 1.25 * pitch
+                    or (_has_split_evidence(l_proj, l_runs) and _has_split_evidence(r_proj, r_runs))
+                )
+            ):
                 return split_x, True, ix1, ix2
 
     # Case B: Single short-wide warichū row (e.g. 加於, 倍保, ら和, ん地, かな): half-size glyph height
@@ -442,7 +464,7 @@ def cut_line_characters(
     span_len = len(proj)
     assert line.box is not None
     line_cross = max(1.0, line.box.w if line.vertical else line.box.h)
-    pitch, warichu_pitch = _pitches(line, span_len, mask, line_cross)
+    pitch = _line_pitch(line, span_len, mask, line_cross)
 
     raw_runs = _extract_1d_runs(proj)
     if not raw_runs:
@@ -452,7 +474,7 @@ def cut_line_characters(
     # so short warichū rows (加於 + 倍保, ら和 + ん地 + かな) are cut into right/left sub-columns
     # instead of merged into a single wide box.
     if line.vertical:
-        blocks = _detect_vertical_warichu_blocks(mask, raw_runs, warichu_pitch)
+        blocks = _detect_vertical_warichu_blocks(mask, raw_runs, pitch)
         boxes: list[Box] = []
         normal_buf: list[list[int]] = []
 
@@ -488,7 +510,7 @@ def cut_line_characters(
                 if max(bw, bh) >= 6 and min(bw, bh) >= 3:
                     boxes.append(Box(float(bx1), float(by1), float(bw), float(bh)))
 
-        half_pitch = max(10.0, 0.55 * warichu_pitch)
+        half_pitch = max(10.0, 0.55 * pitch)
         for block in blocks:
             if block.kind == "normal":
                 normal_buf.append([block.s, block.e])
@@ -586,14 +608,14 @@ def find_line_warichu_blocks(
         return []
     proj = mask.sum(axis=1)
     assert line.box is not None
-    _, warichu_pitch = _pitches(line, len(proj), mask, max(1.0, line.box.w))
+    pitch = _line_pitch(line, len(proj), mask, max(1.0, line.box.w))
     raw_runs = _extract_1d_runs(proj)
     if not raw_runs:
         return []
 
-    half_pitch = max(10.0, 0.55 * warichu_pitch)
+    half_pitch = max(10.0, 0.55 * pitch)
     blocks: list[WarichuBlock] = []
-    for block in _detect_vertical_warichu_blocks(mask, raw_runs, warichu_pitch):
+    for block in _detect_vertical_warichu_blocks(mask, raw_runs, pitch):
         if block.kind != "warichu":
             continue
         right_boxes: list[Box] = []

@@ -150,26 +150,49 @@ def test_typeset_cli_cuts_line_boxes_without_models(tmp_path: Path):
 
 
 def test_warichu_detection_uses_main_pitch_when_line_text_counts_half_glyphs():
-    # Main glyph 壁 plus a 2x2 warichu 於保 | 加倍 inside a 60px-wide vertical strip.
-    # The 5 text cells shrink the plain text-derived pitch below the main column pitch.
+    # Tall two-component main glyph plus a 2x2 warichu 於保 | 加倍 inside a 60px-wide strip.
+    # The 5 text cells shrink the plain text-derived pitch below the main column pitch; normal
+    # segmentation must keep the main glyph whole and cover both of its components.
     img = Image.new("L", (100, 220), 255)
     dr = ImageDraw.Draw(img)
-    dr.rectangle([24, 8, 72, 56], fill=20)
-    dr.rectangle([20, 68, 46, 98], fill=20)
-    dr.rectangle([20, 110, 46, 140], fill=20)
-    dr.rectangle([50, 68, 76, 98], fill=20)
-    dr.rectangle([50, 110, 76, 140], fill=20)
+    dr.rectangle([22, 8, 38, 62], fill=20)
+    dr.rectangle([44, 8, 74, 62], fill=20)
+    dr.rectangle([20, 72, 46, 102], fill=20)
+    dr.rectangle([20, 114, 46, 144], fill=20)
+    dr.rectangle([50, 72, 76, 102], fill=20)
+    dr.rectangle([50, 114, 76, 144], fill=20)
     gray = np.asarray(img, dtype=np.uint8)
     line = _line(20, 5, 80, 165, text="壁於保加倍")
 
     boxes = typeset.cut_line_characters(gray, line)
     assert len(boxes) == 5
-    assert boxes[0].w >= 50
+    main = boxes[0]
+    assert main.x <= 22 and main.x2 >= 75
+    assert main.y <= 8 and main.y2 >= 63
     warichu = boxes[1:5]
     assert warichu[0].x >= 48 and warichu[1].x >= 48
     assert warichu[2].x < 48 and warichu[3].x < 48
     assert warichu[0].y < warichu[1].y
     assert warichu[2].y < warichu[3].y
+
+
+def test_touching_warichu_rows_with_offset_gaps_are_split():
+    # Each sub-column has two stacked half-glyphs with its own gap, but no row is blank
+    # across the whole block, so the block is one raw vertical run of roughly one pitch.
+    img = Image.new("L", (100, 200), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([20, 70, 46, 99], fill=20)
+    dr.rectangle([20, 101, 46, 130], fill=20)
+    dr.rectangle([50, 70, 76, 100], fill=20)
+    dr.rectangle([50, 102, 76, 130], fill=20)
+    gray = np.asarray(img, dtype=np.uint8)
+    line = _line(20, 5, 80, 180)
+
+    boxes = typeset.cut_line_characters(gray, line)
+    assert len(boxes) == 4
+    assert boxes[0].x >= 48 and boxes[1].x >= 48 and boxes[0].y < boxes[1].y
+    assert boxes[2].x < 48 and boxes[3].x < 48 and boxes[2].y < boxes[3].y
+    assert len(typeset.find_line_warichu_blocks(gray, line)) == 1
 
 
 def test_grouped_warichu_keeps_each_rows_own_gutter():
