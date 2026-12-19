@@ -22,6 +22,53 @@ from PIL import Image
 from .schema import Box, Line
 
 
+@dataclass(frozen=True, slots=True)
+class _WarichuRow:
+    s: int
+    e: int
+    split_x: int
+    ix1: int
+    ix2: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Block:
+    kind: str
+    s: int
+    e: int
+    rows: tuple[_WarichuRow, ...] = ()
+
+
+def _strip_bounds(gray: np.ndarray, line: Line, pad: int) -> tuple[int, int, int, int] | None:
+    """The line box padded by `pad`, intersected with the image; None if it lies outside."""
+    if line.box is None:
+        return None
+    ih, iw = gray.shape[:2]
+    x1 = max(0, round(line.box.x) - pad)
+    y1 = max(0, round(line.box.y) - pad)
+    x2 = min(iw, round(line.box.x2) + pad)
+    y2 = min(ih, round(line.box.y2) + pad)
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return x1, y1, x2, y2
+
+
+def _pitches(line: Line, span_len: int, mask: np.ndarray, line_cross: float) -> tuple[float, float]:
+    """Return `(pitch, warichu_pitch)` for normal segmentation and warichū detection.
+
+    The text-derived pitch counts warichū half-glyphs as full cells and can therefore shrink
+    below the main column pitch. Warichū detection uses the wider main-column estimate.
+    """
+    n_chars = len(line.text.strip())
+    est_pitch = (span_len / n_chars) if n_chars >= 2 else line_cross
+    pitch = max(12.0, min(line_cross * 1.35, est_pitch))
+    if not line.vertical:
+        return pitch, pitch
+    ix1, ix2 = _trim_edge_bleed(mask, pitch)
+    warichu_pitch = max(12.0, min(line_cross * 1.35, max(est_pitch, float(ix2 - ix1))))
+    return pitch, warichu_pitch
+
+
 def _extract_1d_runs(proj: np.ndarray) -> list[list[int]]:
     runs: list[list[int]] = []
     in_run = False
@@ -272,8 +319,8 @@ def _detect_vertical_warichu_blocks(
     mask: np.ndarray,
     raw_runs: list[list[int]],
     pitch: float,
-) -> list[tuple[str, int, int, int | None, int, int]]:
-    """Classify vertical 1D ink runs into `("normal"|"warichu", s, e, split_x, ix1, ix2)` blocks."""
+) -> list[_Block]:
+    """Classify vertical 1D ink runs into normal runs and warichū blocks with per-row gutters."""
     run_info: list[tuple[int, int, tuple[int, bool, int, int] | None]] = []
     for s, e in raw_runs:
         sub = mask[s:e, :]
@@ -293,34 +340,34 @@ def _detect_vertical_warichu_blocks(
         run_info.append((s, e, winfo))
 
     # Group contiguous warichū runs (a strong multi-row block, or >= 2 horizontally-aligned short rows).
-    blocks: list[tuple[str, int, int, int | None, int, int]] = []
+    blocks: list[_Block] = []
     i = 0
     while i < len(run_info):
         s, e, winfo = run_info[i]
         if winfo is not None:
-            j = i + 1
+            rows = [_WarichuRow(s, e, winfo[0], winfo[2], winfo[3])]
             splits = [winfo[0]]
-            ix1s = [winfo[2]]
-            ix2s = [winfo[3]]
             has_strong = winfo[1]
             prev_e = e
+            j = i + 1
             while (
                 j < len(run_info)
                 and run_info[j][2] is not None
                 and (run_info[j][0] - prev_e) <= 0.60 * pitch
                 and abs(run_info[j][2][0] - median(splits)) <= 0.22 * pitch
             ):
-                splits.append(run_info[j][2][0])
-                ix1s.append(run_info[j][2][2])
-                ix2s.append(run_info[j][2][3])
-                has_strong = has_strong or run_info[j][2][1]
-                prev_e = run_info[j][1]
+                ws, we, wrow = run_info[j]
+                assert wrow is not None
+                rows.append(_WarichuRow(ws, we, wrow[0], wrow[2], wrow[3]))
+                splits.append(wrow[0])
+                has_strong = has_strong or wrow[1]
+                prev_e = we
                 j += 1
             if (has_strong or (j - i) >= 2) and (prev_e - s) >= 0.95 * pitch:
-                blocks.append(("warichu", s, prev_e, round(median(splits)), min(ix1s), max(ix2s)))
+                blocks.append(_Block("warichu", s, prev_e, tuple(rows)))
                 i = j
                 continue
-        blocks.append(("normal", s, e, None, 0, mask.shape[1]))
+        blocks.append(_Block("normal", s, e))
         i += 1
     return blocks
 
@@ -363,12 +410,6 @@ def _cut_warichu_subcolumn(
     return boxes
 
 
-def _line_pitch(line: Line, span_len: int, line_cross: float) -> float:
-    n_chars = len(line.text.strip())
-    est_pitch = (span_len / n_chars) if n_chars >= 2 else line_cross
-    return max(12.0, min(line_cross * 1.35, est_pitch))
-
-
 def cut_line_characters(
     gray: np.ndarray,
     line: Line,
@@ -378,17 +419,15 @@ def cut_line_characters(
     """Segment every character inside a movable-type `Line` strip via 1D ink projection.
 
     Automatically detects and splits double-column inline annotations (割註 / warichū) purely
-    from pixel geometry (right sub-column top-to-bottom, then left sub-column top-to-bottom),
-    with zero area/aspect drop gates so thin strokes (`一`) and narrow kana (`く`, `し`, `り`)
-    are always preserved.
+    from pixel geometry (right sub-column top-to-bottom, then left sub-column top-to-bottom).
+    There are no area or aspect-ratio drop gates; the only size floor is a 3 px dust filter on
+    the padded box, so thin strokes and narrow kana survive under the default `pad=2`.
     """
-    if line.box is None:
+    bounds = _strip_bounds(gray, line, pad)
+    if bounds is None:
         return []
+    x1, y1, x2, y2 = bounds
     ih, iw = gray.shape[:2]
-    x1 = max(0, min(iw - 1, round(line.box.x) - pad))
-    y1 = max(0, min(ih - 1, round(line.box.y) - pad))
-    x2 = max(x1 + 1, min(iw, round(line.box.x2) + pad))
-    y2 = max(y1 + 1, min(ih, round(line.box.y2) + pad))
     strip = gray[y1:y2, x1:x2]
     if strip.size == 0:
         return []
@@ -401,8 +440,9 @@ def cut_line_characters(
 
     proj = mask.sum(axis=1) if line.vertical else mask.sum(axis=0)
     span_len = len(proj)
-    line_cross = line.box.w if line.vertical else line.box.h
-    pitch = _line_pitch(line, span_len, line_cross)
+    assert line.box is not None
+    line_cross = max(1.0, line.box.w if line.vertical else line.box.h)
+    pitch, warichu_pitch = _pitches(line, span_len, mask, line_cross)
 
     raw_runs = _extract_1d_runs(proj)
     if not raw_runs:
@@ -412,7 +452,7 @@ def cut_line_characters(
     # so short warichū rows (加於 + 倍保, ら和 + ん地 + かな) are cut into right/left sub-columns
     # instead of merged into a single wide box.
     if line.vertical:
-        blocks = _detect_vertical_warichu_blocks(mask, raw_runs, pitch)
+        blocks = _detect_vertical_warichu_blocks(mask, raw_runs, warichu_pitch)
         boxes: list[Box] = []
         normal_buf: list[list[int]] = []
 
@@ -448,38 +488,41 @@ def cut_line_characters(
                 if max(bw, bh) >= 6 and min(bw, bh) >= 3:
                     boxes.append(Box(float(bx1), float(by1), float(bw), float(bh)))
 
-        half_pitch = max(10.0, 0.55 * pitch)
-        for kind, s, e, split_x, ix1, ix2 in blocks:
-            if kind == "normal":
-                normal_buf.append([s, e])
-            else:
-                _flush_normal()
-                assert split_x is not None
-                # Reading order: right sub-column top-to-bottom, then left sub-column top-to-bottom.
-                right_mask = mask[s:e, split_x + 1 : ix2]
-                left_mask = mask[s:e, ix1:split_x]
-                boxes.extend(
+        half_pitch = max(10.0, 0.55 * warichu_pitch)
+        for block in blocks:
+            if block.kind == "normal":
+                normal_buf.append([block.s, block.e])
+                continue
+            _flush_normal()
+            # Reading order: right sub-column top-to-bottom, then left sub-column top-to-bottom.
+            # Each row keeps its own gutter; a median split can cross a glyph when rows skew.
+            right_boxes: list[Box] = []
+            left_boxes: list[Box] = []
+            for row in block.rows:
+                right_boxes.extend(
                     _cut_warichu_subcolumn(
-                        right_mask,
-                        x_origin=x1 + split_x + 1,
-                        y_origin=y1 + s,
+                        mask[row.s : row.e, row.split_x + 1 : row.ix2],
+                        x_origin=x1 + row.split_x + 1,
+                        y_origin=y1 + row.s,
                         half_pitch=half_pitch,
                         iw=iw,
                         ih=ih,
                         pad=pad,
                     )
                 )
-                boxes.extend(
+                left_boxes.extend(
                     _cut_warichu_subcolumn(
-                        left_mask,
-                        x_origin=x1 + ix1,
-                        y_origin=y1 + s,
+                        mask[row.s : row.e, row.ix1 : row.split_x],
+                        x_origin=x1 + row.ix1,
+                        y_origin=y1 + row.s,
                         half_pitch=half_pitch,
                         iw=iw,
                         ih=ih,
                         pad=pad,
                     )
                 )
+            boxes.extend(right_boxes)
+            boxes.extend(left_boxes)
         _flush_normal()
         return boxes
 
@@ -527,13 +570,13 @@ def find_line_warichu_blocks(
     pad: int = 2,
 ) -> list[WarichuBlock]:
     """Return every detected pixel-only double-column 割註 block inside a vertical `Line`."""
-    if not line.vertical or line.box is None:
+    if not line.vertical:
         return []
+    bounds = _strip_bounds(gray, line, pad)
+    if bounds is None:
+        return []
+    x1, y1, x2, y2 = bounds
     ih, iw = gray.shape[:2]
-    x1 = max(0, min(iw - 1, round(line.box.x) - pad))
-    y1 = max(0, min(ih - 1, round(line.box.y) - pad))
-    x2 = max(x1 + 1, min(iw, round(line.box.x2) + pad))
-    y2 = max(y1 + 1, min(ih, round(line.box.y2) + pad))
     strip = gray[y1:y2, x1:x2]
     if strip.size == 0:
         return []
@@ -542,34 +585,42 @@ def find_line_warichu_blocks(
     if not mask.any():
         return []
     proj = mask.sum(axis=1)
-    pitch = _line_pitch(line, len(proj), line.box.w)
+    assert line.box is not None
+    _, warichu_pitch = _pitches(line, len(proj), mask, max(1.0, line.box.w))
     raw_runs = _extract_1d_runs(proj)
     if not raw_runs:
         return []
 
-    half_pitch = max(10.0, 0.55 * pitch)
+    half_pitch = max(10.0, 0.55 * warichu_pitch)
     blocks: list[WarichuBlock] = []
-    for kind, s, e, split_x, ix1, ix2 in _detect_vertical_warichu_blocks(mask, raw_runs, pitch):
-        if kind != "warichu" or split_x is None:
+    for block in _detect_vertical_warichu_blocks(mask, raw_runs, warichu_pitch):
+        if block.kind != "warichu":
             continue
-        right_boxes = _cut_warichu_subcolumn(
-            mask[s:e, split_x + 1 : ix2],
-            x_origin=x1 + split_x + 1,
-            y_origin=y1 + s,
-            half_pitch=half_pitch,
-            iw=iw,
-            ih=ih,
-            pad=pad,
-        )
-        left_boxes = _cut_warichu_subcolumn(
-            mask[s:e, ix1:split_x],
-            x_origin=x1 + ix1,
-            y_origin=y1 + s,
-            half_pitch=half_pitch,
-            iw=iw,
-            ih=ih,
-            pad=pad,
-        )
+        right_boxes: list[Box] = []
+        left_boxes: list[Box] = []
+        for row in block.rows:
+            right_boxes.extend(
+                _cut_warichu_subcolumn(
+                    mask[row.s : row.e, row.split_x + 1 : row.ix2],
+                    x_origin=x1 + row.split_x + 1,
+                    y_origin=y1 + row.s,
+                    half_pitch=half_pitch,
+                    iw=iw,
+                    ih=ih,
+                    pad=pad,
+                )
+            )
+            left_boxes.extend(
+                _cut_warichu_subcolumn(
+                    mask[row.s : row.e, row.ix1 : row.split_x],
+                    x_origin=x1 + row.ix1,
+                    y_origin=y1 + row.s,
+                    half_pitch=half_pitch,
+                    iw=iw,
+                    ih=ih,
+                    pad=pad,
+                )
+            )
         all_boxes = tuple(right_boxes + left_boxes)
         if len(all_boxes) >= 2:
             bx1 = min(b.x for b in all_boxes)
@@ -580,6 +631,15 @@ def find_line_warichu_blocks(
     return blocks
 
 
+def _inner_box(box: Box, pad: int) -> Box:
+    """The unpadded ink box behind a box emitted by `cut_line_characters`."""
+    x1 = box.x + pad
+    y1 = box.y + pad
+    x2 = max(x1 + 1.0, box.x2 - pad)
+    y2 = max(y1 + 1.0, box.y2 - pad)
+    return Box(x1, y1, x2 - x1, y2 - y1)
+
+
 def cut_typeset_page(
     image: Image.Image,
     lines: Sequence[Line],
@@ -587,20 +647,22 @@ def cut_typeset_page(
 ) -> list[Box]:
     """Cut all non-overlapping missing characters across all line strips on a typeset page."""
     gray = np.asarray(image.convert("L"), dtype=np.uint8)
-    selected: list[Box] = []
+    pad = 2
+    selected: list[tuple[Box, Box]] = []
     for line in lines:
-        for box in cut_line_characters(gray, line):
+        for box in cut_line_characters(gray, line, pad=pad):
+            inner = _inner_box(box, pad)
             if any(
                 iou >= 0.15 or ov >= 0.35
                 for eb in existing_boxes
-                for iou, ov in (_box_iou_and_overlap(box, eb),)
+                for iou, ov in (_box_iou_and_overlap(inner, eb),)
             ):
                 continue
             if any(
                 iou >= 0.30 or ov >= 0.50
-                for sb in selected
-                for iou, ov in (_box_iou_and_overlap(box, sb),)
+                for _, sb in selected
+                for iou, ov in (_box_iou_and_overlap(inner, sb),)
             ):
                 continue
-            selected.append(box)
-    return selected
+            selected.append((box, inner))
+    return [box for box, _ in selected]

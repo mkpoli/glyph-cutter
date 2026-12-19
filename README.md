@@ -93,14 +93,16 @@ split by 1D ink projection, and double-column inline annotations (割註 / waric
 individual glyphs from pixel geometry, reading the right column before the left.
 
 ```sh
-uv run glyph-cutter cut scans/ --mode typeset --lines strips.jsonl --out crops/book
+uv run glyph-cutter cut scans/ --mode typeset --lines strips.jsonl --out crops/typeset
 ```
 
 ```json
 {"file": "page-01.jpg", "page": 1, "box": [412, 180, 620, 1210], "vertical": true}
 ```
 
-A `text` field is optional; when present, its length estimates the character pitch.
+A `text` field is optional; when present, its length estimates the character pitch. Crop numbers
+follow the line-box file order (warichū still reads right column before left). Each run replaces
+`manifest.jsonl` in `--out`, so use a fresh directory for a new mode or run.
 
 ## Output
 
@@ -124,7 +126,8 @@ crops/book/
 ```
 
 `box` is the detected character, `[x, y, w, h]`; `crop` is the square actually cut, `[x, y, side]`.
-`run.json` records the options, model checksums and crop count of the run.
+`run.json` records the options, model checksums and crop count of the run. Typeset rows omit
+`probability`, `kind` and `detections`, and `run.json` records `models` as `null`.
 
 ## How it works
 

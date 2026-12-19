@@ -147,3 +147,91 @@ def test_typeset_cli_cuts_line_boxes_without_models(tmp_path: Path):
     manifest = (out / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(manifest) == 2
     assert '"mode": "typeset"' in manifest[0]
+
+
+def test_warichu_detection_uses_main_pitch_when_line_text_counts_half_glyphs():
+    # Main glyph 壁 plus a 2x2 warichu 於保 | 加倍 inside a 60px-wide vertical strip.
+    # The 5 text cells shrink the plain text-derived pitch below the main column pitch.
+    img = Image.new("L", (100, 220), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([24, 8, 72, 56], fill=20)
+    dr.rectangle([20, 68, 46, 98], fill=20)
+    dr.rectangle([20, 110, 46, 140], fill=20)
+    dr.rectangle([50, 68, 76, 98], fill=20)
+    dr.rectangle([50, 110, 76, 140], fill=20)
+    gray = np.asarray(img, dtype=np.uint8)
+    line = _line(20, 5, 80, 165, text="壁於保加倍")
+
+    boxes = typeset.cut_line_characters(gray, line)
+    assert len(boxes) == 5
+    assert boxes[0].w >= 50
+    warichu = boxes[1:5]
+    assert warichu[0].x >= 48 and warichu[1].x >= 48
+    assert warichu[2].x < 48 and warichu[3].x < 48
+    assert warichu[0].y < warichu[1].y
+    assert warichu[2].y < warichu[3].y
+
+
+def test_grouped_warichu_keeps_each_rows_own_gutter():
+    # Two skewed warichu rows: row 1 gutter sits left of row 2's gutter. A shared median
+    # split would cross row 1's right glyph and row 2's left glyph.
+    img = Image.new("L", (120, 140), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([10, 20, 30, 52], fill=20)
+    dr.rectangle([36, 20, 66, 52], fill=20)
+    dr.rectangle([20, 70, 44, 102], fill=20)
+    dr.rectangle([50, 70, 76, 102], fill=20)
+    gray = np.asarray(img, dtype=np.uint8)
+    line = _line(8, 5, 86, 115)
+
+    boxes = typeset.cut_line_characters(gray, line)
+    glyphs = [(36, 20, 66, 52), (50, 70, 76, 102), (10, 20, 30, 52), (20, 70, 44, 102)]
+    assert len(boxes) == 4
+    for box, (gx1, gy1, gx2, gy2) in zip(boxes, glyphs, strict=True):
+        assert box.x <= gx1 and box.x2 >= gx2
+        assert box.y <= gy1 and box.y2 >= gy2
+
+
+def test_strips_outside_the_image_return_no_boxes():
+    img = Image.new("L", (40, 40), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([0, 0, 39, 9], fill=20)
+    gray = np.asarray(img, dtype=np.uint8)
+    outside = _line(10, -20, 30, -10)
+    assert typeset.cut_line_characters(gray, outside) == []
+    assert typeset.find_line_warichu_blocks(gray, outside) == []
+    partial = _line(10, -5, 30, 15)
+    assert typeset.cut_line_characters(gray, partial)
+
+
+def test_thin_stroke_survives_default_padding():
+    img = Image.new("L", (100, 60), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([20, 20, 60, 20], fill=20)  # one-pixel horizontal stroke
+    gray = np.asarray(img, dtype=np.uint8)
+    line = _line(10, 10, 70, 40)
+    assert len(typeset.cut_line_characters(gray, line)) == 1
+    assert typeset.cut_line_characters(gray, line, pad=0) == []
+
+
+def test_cut_typeset_page_deduplicates_repeated_line_strips():
+    img = Image.new("RGB", (100, 160), "white")
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([30, 20, 70, 60], fill="black")
+    dr.rectangle([30, 90, 70, 130], fill="black")
+    line = _line(20, 10, 80, 150)
+    boxes = typeset.cut_typeset_page(img, [line, line])
+    assert len(boxes) == 2
+
+
+def test_cut_typeset_page_compares_unpadded_bounds_for_duplicates(monkeypatch):
+    # Padded boxes overlap by 60% of the smaller one, while the underlying glyphs are 1px apart.
+    boxes = [Box(8.0, 8.0, 15.0, 20.0), Box(20.0, 8.0, 5.0, 20.0)]
+
+    def fake_cut(gray, line, *, pad=2):
+        return boxes
+
+    monkeypatch.setattr(typeset, "cut_line_characters", fake_cut)
+    image = Image.new("RGB", (100, 100), "white")
+    line = Line(id="line", text="", vertical=True, box=Box(0, 0, 100, 100))
+    assert typeset.cut_typeset_page(image, [line]) == boxes

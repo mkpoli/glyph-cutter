@@ -86,7 +86,10 @@ def cut_book(
     dpi: Annotated[int, typer.Option(min=72, max=1200, help="PDF rendering resolution")] = 300,
     pages: Annotated[str | None, typer.Option(help="pages to read, e.g. 1-5,8")] = None,
     max_pages: Annotated[int | None, typer.Option(help="stop after this many pages")] = None,
-    reading: Annotated[str, typer.Option(help="rtl, ltr or none: the order crops are numbered in")] = "rtl",
+    reading: Annotated[
+        str,
+        typer.Option(help="page mode: rtl, ltr or none: the order crops are numbered in"),
+    ] = "rtl",
     size: Annotated[
         int, typer.Option(min=0, max=4096, help="side of an output crop in pixels; 0 keeps the source square")
     ] = 384,
