@@ -98,6 +98,66 @@ def _has_warichu_block(sub: np.ndarray, pitch: float) -> bool:
     return warichu_h >= 0.35 * total_h
 
 
+def _split_wide_horizontal_pair(sub: np.ndarray) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """If a vertical segment is a wide horizontal rectangle containing two side-by-side characters
+    (e.g. an unsplit warichū row or adjacent sub-column pair), return `((rx1, rx2), (lx1, lx2))`
+    column ranges in reading order (right half, then left half).
+    """
+    ys_nz = np.flatnonzero(sub.any(axis=1))
+    xs_nz = np.flatnonzero(sub.any(axis=0))
+    if ys_nz.size == 0 or xs_nz.size == 0:
+        return None
+    iy1, iy2 = int(ys_nz[0]), int(ys_nz[-1]) + 1
+    ix1, ix2 = int(xs_nz[0]), int(xs_nz[-1]) + 1
+    ink_h = iy2 - iy1
+    ink_w = ix2 - ix1
+    if ink_h < 14 or ink_w < 34 or ink_w < 1.38 * ink_h:
+        return None
+
+    patch = sub[iy1:iy2, ix1:ix2]
+    hproj = patch.sum(axis=0)
+    lo = max(4, round(0.25 * ink_w))
+    hi = min(ink_w - 4, round(0.75 * ink_w))
+    if hi <= lo:
+        return None
+    split_x = lo + int(np.argmin(hproj[lo:hi]))
+    max_gutter_ink = 1 if ink_h >= 24 else 0
+    if int(hproj[split_x]) > max_gutter_ink:
+        return None
+
+    left = patch[:, :split_x]
+    right = patch[:, split_x + 1 :]
+    l_xs = np.flatnonzero(left.any(axis=0))
+    r_xs = np.flatnonzero(right.any(axis=0))
+    l_ys = np.flatnonzero(left.any(axis=1))
+    r_ys = np.flatnonzero(right.any(axis=1))
+    if l_xs.size == 0 or r_xs.size == 0 or l_ys.size == 0 or r_ys.size == 0:
+        return None
+
+    w_left = int(l_xs[-1]) - int(l_xs[0]) + 1
+    w_right = int(r_xs[-1]) - int(r_xs[0]) + 1
+    h_left = int(l_ys[-1]) - int(l_ys[0]) + 1
+    h_right = int(r_ys[-1]) - int(r_ys[0]) + 1
+    min_half_w = max(7, round(0.28 * ink_h))
+    min_half_h = max(8, round(0.35 * ink_h))
+    if w_left < min_half_w or w_right < min_half_w:
+        return None
+    if h_left < min_half_h or h_right < min_half_h:
+        return None
+    if min(w_left, w_right) / max(w_left, w_right) < 0.25:
+        return None
+
+    total_ink = int(patch.sum())
+    if total_ink <= 0 or min(int(left.sum()), int(right.sum())) < 0.12 * total_ink:
+        return None
+
+    rx1 = ix1 + split_x + 1 + int(r_xs[0])
+    rx2 = ix1 + split_x + 1 + int(r_xs[-1]) + 1
+    lx1 = ix1 + int(l_xs[0])
+    lx2 = ix1 + int(l_xs[-1]) + 1
+    return (rx1, rx2), (lx1, lx2)
+
+
 def _trim_wide_vertical_strip(
     mask: np.ndarray,
     est_pitch: float,
@@ -118,7 +178,9 @@ def _trim_wide_vertical_strip(
     # Preserve warichū columns whose text-derived pitch underestimates main-column width.
     eb1, eb2 = _trim_edge_bleed(mask, est_pitch)
     eb_w = eb2 - eb1
-    if 24 <= eb_w <= max(120, round(est_pitch * 4.5)) and _has_warichu_block(mask[:, eb1:eb2], float(eb_w)):
+    if 24 <= eb_w <= max(120, round(est_pitch * 4.5)) and _has_warichu_block(
+        mask[:, eb1:eb2], min(float(eb_w), max(32.0, est_pitch * 2.1))
+    ):
         return eb1, eb2
 
     col_proj = mask.sum(axis=0).astype(np.float64)
@@ -628,6 +690,23 @@ def cut_line_characters(
                         kept_runs = [r for r in c_runs if abs((r[0] + r[1] - 1) / 2.0 - ac) <= 0.65 * pitch]
                         if kept_runs:
                             xs_nz = np.array([kept_runs[0][0], kept_runs[-1][1] - 1])
+                sub_crop = sub[:, int(xs_nz[0]) : int(xs_nz[-1]) + 1]
+                pair = _split_wide_horizontal_pair(sub_crop)
+                if pair is not None:
+                    x_off = int(xs_nz[0])
+                    for hx1, hx2 in pair:
+                        hpatch = sub_crop[:, hx1:hx2]
+                        hys = np.flatnonzero(hpatch.any(axis=1))
+                        if hys.size == 0:
+                            continue
+                        bx1 = max(0, x1 + x_off + hx1 - pad)
+                        by1 = max(0, y1 + s + int(hys[0]) - pad)
+                        bx2 = min(iw, x1 + x_off + hx2 + pad)
+                        by2 = min(ih, y1 + s + int(hys[-1]) + 1 + pad)
+                        bw, bh = bx2 - bx1, by2 - by1
+                        if max(bw, bh) >= 6 and min(bw, bh) >= 3:
+                            boxes.append(Box(float(bx1), float(by1), float(bw), float(bh)))
+                    continue
                 bx1 = max(0, x1 + int(xs_nz[0]) - pad)
                 by1 = max(0, y1 + s + int(ys_nz[0]) - pad)
                 bx2 = min(iw, x1 + int(xs_nz[-1]) + 1 + pad)

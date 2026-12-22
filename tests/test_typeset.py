@@ -317,3 +317,36 @@ def test_wide_trimmed_mixed_line_retains_cleaned_column_pitch():
     line = Line(id="mixed", text="壁壁壁壁於保加倍", vertical=True, box=Box(10, 5, 100, 380))
     boxes = typeset.cut_line_characters(gray, line)
     assert len(boxes) == 8
+
+
+def test_overlapping_warichu_subcolumn_splits_wide_horizontal_pairs():
+    # A vertical warichū sub-column strip where one row catches the adjacent warichū sub-column
+    # (42x28 wide horizontal pair with a clean central gutter) without forming a multi-row warichū
+    # block. `_flush_normal` must still split the pair into two single-character boxes (right, left).
+    img = Image.new("L", (80, 120), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([34, 10, 53, 37], fill=20)  # single glyph in right sub-column
+    dr.rectangle([12, 46, 29, 73], fill=20)  # left warichū glyph (18x28)
+    dr.rectangle([36, 46, 53, 73], fill=20)  # right warichū glyph (18x28)
+
+    gray = np.asarray(img, dtype=np.uint8)
+    line = Line(id="subcol", text="阿蘭", vertical=True, box=Box(10, 8, 46, 70))
+    boxes = typeset.cut_line_characters(gray, line)
+    assert len(boxes) == 3
+    assert all(b.w <= 24 for b in boxes)
+    # The wide pair row emits right glyph before left glyph.
+    assert boxes[1].x > boxes[2].x
+
+
+def test_square_left_right_kanji_is_not_split_by_wide_pair_guard():
+    # A normal square left-right kanji (e.g. 明: two 14x30 radicals with 3px gap -> 31x30)
+    # must never be split by `_split_wide_horizontal_pair`.
+    img = Image.new("L", (80, 80), 255)
+    dr = ImageDraw.Draw(img)
+    dr.rectangle([20, 20, 33, 49], fill=20)
+    dr.rectangle([37, 20, 50, 49], fill=20)
+
+    gray = np.asarray(img, dtype=np.uint8)
+    line = Line(id="kanji", text="明", vertical=True, box=Box(16, 16, 40, 40))
+    boxes = typeset.cut_line_characters(gray, line)
+    assert len(boxes) == 1
