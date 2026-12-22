@@ -350,3 +350,25 @@ def test_square_left_right_kanji_is_not_split_by_wide_pair_guard():
     line = Line(id="kanji", text="明", vertical=True, box=Box(16, 16, 40, 40))
     boxes = typeset.cut_line_characters(gray, line)
     assert len(boxes) == 1
+
+
+def test_cut_typeset_page_seam_partitions_overlapping_skewed_warichu_subcolumns():
+    # Two adjacent warichū sub-columns whose NDL line boxes overlap heavily horizontally (by 30px)
+    # and drift right by 8px from top to bottom (skew), with staggered y-starts by 6px.
+    # Page-level DP seam partitioning must cleanly separate both sub-columns without dropping either
+    # column or merging side-by-side characters.
+    img = Image.new("RGB", (140, 340), "white")
+    dr = ImageDraw.Draw(img)
+    for i in range(8):
+        drift = i  # 1px/row horizontal skew
+        y_l = 16 + i * 38
+        y_r = 10 + i * 38
+        dr.rectangle([28 + drift, y_l, 48 + drift, y_l + 26], fill="black")  # left sub-column (21x27)
+        dr.rectangle([58 + drift, y_r, 78 + drift, y_r + 26], fill="black")  # right sub-column (21x27)
+
+    # Overlapping line boxes covering both sub-columns (as NDL OCR-Lite emits on dense warichū).
+    left_line = Line(id="left", text="一二三四五六七八", vertical=True, box=Box(24, 14, 62, 310))
+    right_line = Line(id="right", text="甲乙丙丁戊己庚辛", vertical=True, box=Box(44, 8, 62, 310))
+    boxes = typeset.cut_typeset_page(img, [right_line, left_line])
+    assert len(boxes) == 16
+    assert all(b.w <= 30 and b.h <= 34 for b in boxes)

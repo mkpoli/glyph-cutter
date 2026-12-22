@@ -884,6 +884,107 @@ def _inner_box(box: Box, pad: int) -> Box:
     return Box(x1, y1, x2 - x1, y2 - y1)
 
 
+def _find_vertical_seam_x(mask_band: np.ndarray, *, step_y: int = 24) -> np.ndarray:
+    """Find a smooth minimum-ink vertical seam `x(y)` across a `(H, W)` binary ink band via DP."""
+    h, w = mask_band.shape
+    if w <= 1 or h == 0:
+        return np.zeros(h, dtype=np.int32)
+    n_blocks = max(1, (h + step_y - 1) // step_y)
+    costs = np.zeros((n_blocks, w), dtype=np.float32)
+    center = 0.5 * (w - 1)
+    xs = np.arange(w, dtype=np.float32)
+    center_bias = 0.08 * np.abs(xs - center)
+    for b in range(n_blocks):
+        y0 = b * step_y
+        y1 = min(h, (b + 1) * step_y)
+        col_ink = mask_band[y0:y1, :].sum(axis=0).astype(np.float32)
+        padded = np.pad(col_ink, 1, mode="edge")
+        costs[b] = col_ink + 0.35 * (padded[:-2] + padded[2:]) + center_bias
+
+    dp = np.zeros_like(costs)
+    back = np.zeros((n_blocks, w), dtype=np.int32)
+    dp[0] = costs[0]
+    for b in range(1, n_blocks):
+        for x in range(w):
+            lo = max(0, x - 2)
+            hi = min(w, x + 3)
+            prev = dp[b - 1, lo:hi] + 0.6 * np.abs(np.arange(lo, hi) - x)
+            best_rel = int(np.argmin(prev))
+            dp[b, x] = costs[b, x] + prev[best_rel]
+            back[b, x] = lo + best_rel
+
+    path = np.zeros(n_blocks, dtype=np.int32)
+    path[-1] = int(np.argmin(dp[-1]))
+    for b in range(n_blocks - 2, -1, -1):
+        path[b] = back[b + 1, path[b + 1]]
+    return np.repeat(path, step_y)[:h]
+
+
+def _compute_vertical_column_seams(
+    gray: np.ndarray,
+    lines: Sequence[Line],
+) -> dict[int, list[tuple[int, int, str, np.ndarray]]]:
+    """Partition horizontally overlapping vertical lines (e.g. warichū sub-columns or wide NDL
+    boxes) along smooth minimum-ink vertical seams so each column is cut without neighbor bleed.
+    """
+    ih, iw = gray.shape[:2]
+    clips: dict[int, list[tuple[int, int, str, np.ndarray]]] = {i: [] for i in range(len(lines))}
+    vlines = [(i, ln) for i, ln in enumerate(lines) if ln.vertical and ln.box is not None]
+    vlines.sort(key=lambda t: t[1].box.x + t[1].box.w / 2.0)  # type: ignore[union-attr]
+
+    for a_idx in range(len(vlines)):
+        i, la = vlines[a_idx]
+        ba = la.box
+        assert ba is not None
+        cxa = ba.x + ba.w / 2.0
+        for b_idx in range(a_idx + 1, len(vlines)):
+            j, lb = vlines[b_idx]
+            bb = lb.box
+            assert bb is not None
+            cxb = bb.x + bb.w / 2.0
+            if bb.x > ba.x2 + 4:
+                continue
+            # Skip duplicate detections of the same column.
+            if (cxb - cxa) < 12.0:
+                continue
+            h_inter = max(0.0, min(ba.x2, bb.x2) - max(ba.x, bb.x))
+            h_union = max(1.0, max(ba.x2, bb.x2) - min(ba.x, bb.x))
+            if h_inter / h_union >= 0.75:
+                continue
+
+            oy1 = max(0, int(round(max(ba.y, bb.y))))
+            oy2 = min(ih, int(round(min(ba.y2, bb.y2))))
+            if oy2 - oy1 < 30:
+                continue
+
+            bx1 = max(0, int(round(max(min(ba.x, bb.x), cxa - 4.0))))
+            bx2 = min(iw, int(round(min(max(ba.x2, bb.x2), cxb + 4.0))))
+            if bx2 - bx1 < 6:
+                continue
+
+            patch = gray[oy1:oy2, bx1:bx2]
+            bg = float(np.percentile(patch, 85))
+            mask_band = patch < max(30.0, bg - 40.0)
+            seam_abs = bx1 + _find_vertical_seam_x(mask_band, step_y=24)
+
+            # Extend seam endpoints slightly when two sub-columns start/end within one glyph height.
+            top_ext = max(0, int(round(min(ba.y, bb.y)))) if abs(ba.y - bb.y) <= 32 else oy1
+            bot_ext = min(ih, int(round(max(ba.y2, bb.y2)))) if abs(ba.y2 - bb.y2) <= 32 else oy2
+            if top_ext < oy1 or bot_ext > oy2:
+                parts = []
+                if top_ext < oy1:
+                    parts.append(np.full(oy1 - top_ext, seam_abs[0], dtype=np.int32))
+                parts.append(seam_abs)
+                if bot_ext > oy2:
+                    parts.append(np.full(bot_ext - oy2, seam_abs[-1], dtype=np.int32))
+                seam_abs = np.concatenate(parts)
+                oy1, oy2 = top_ext, bot_ext
+
+            clips[i].append((oy1, oy2, "right", seam_abs))
+            clips[j].append((oy1, oy2, "left", seam_abs))
+    return clips
+
+
 def cut_typeset_page(
     image: Image.Image,
     lines: Sequence[Line],
@@ -891,10 +992,45 @@ def cut_typeset_page(
 ) -> list[Box]:
     """Cut all non-overlapping missing characters across all line strips on a typeset page."""
     gray = np.asarray(image.convert("L"), dtype=np.uint8)
+    ih, iw = gray.shape[:2]
     pad = 2
+    clips = _compute_vertical_column_seams(gray, lines)
     selected: list[tuple[Box, Box]] = []
-    for line in lines:
-        for box in cut_line_characters(gray, line, pad=pad):
+    for idx, line in enumerate(lines):
+        if not clips[idx] or line.box is None:
+            line_boxes = cut_line_characters(gray, line, pad=pad)
+        else:
+            b = line.box
+            x1 = max(0, round(b.x) - pad)
+            y1 = max(0, round(b.y) - pad)
+            x2 = min(iw, round(b.x2) + pad)
+            y2 = min(ih, round(b.y2) + pad)
+            if x2 <= x1 or y2 <= y1:
+                continue
+            strip = gray[y1:y2, x1:x2].copy()
+            bg = int(np.percentile(strip, 85))
+            cols = np.arange(x2 - x1)[None, :]
+            for oy1, oy2, side, seam_abs in clips[idx]:
+                ry1 = max(y1, oy1)
+                ry2 = min(y2, oy2)
+                if ry2 <= ry1:
+                    continue
+                s_slice = seam_abs[ry1 - oy1 : ry2 - oy1] - x1
+                region = strip[ry1 - y1 : ry2 - y1, :]
+                if side == "right":
+                    strip[ry1 - y1 : ry2 - y1, :] = np.where(cols >= s_slice[:, None], bg, region)
+                else:
+                    strip[ry1 - y1 : ry2 - y1, :] = np.where(cols <= s_slice[:, None], bg, region)
+            local_line = Line(
+                id=line.id,
+                text=line.text,
+                vertical=line.vertical,
+                box=Box(b.x - x1, b.y - y1, b.w, b.h),
+            )
+            local_boxes = cut_line_characters(strip, local_line, pad=pad)
+            line_boxes = [Box(lb.x + x1, lb.y + y1, lb.w, lb.h) for lb in local_boxes]
+
+        for box in line_boxes:
             inner = _inner_box(box, pad)
             if any(
                 iou >= 0.15 or ov >= 0.35
