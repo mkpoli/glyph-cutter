@@ -53,20 +53,70 @@ def _strip_bounds(gray: np.ndarray, line: Line, pad: int) -> tuple[int, int, int
     return x1, y1, x2, y2
 
 
-def _line_pitch(line: Line, span_len: int, mask: np.ndarray, line_cross: float) -> float:
+def _trim_wide_vertical_strip(mask: np.ndarray, est_pitch: float) -> tuple[int, int]:
+    """Crop a vertical strip that is much wider than `est_pitch` to its dominant character column.
+
+    NDL OCR-Lite occasionally emits vertical line boxes that include adjacent ruby or neighboring
+    columns (2x+ the character pitch). Cropping to the highest-ink window snapped to the flanking
+    inter-column valleys prevents neighbor ink from filling inter-character gaps or inflating pitch.
+    """
+    w = mask.shape[1]
+    if w <= max(16, round(est_pitch * 1.65)):
+        return 0, w
+    col_proj = mask.sum(axis=0).astype(np.float64)
+    win = max(12, min(w, round(est_pitch * 1.15)))
+    cs = np.concatenate(([0.0], np.cumsum(col_proj)))
+    win_sums = cs[win:] - cs[:-win]
+    max_sum = float(win_sums.max())
+    if max_sum <= 0.0:
+        return 0, w
+    center = 0.5 * (w - win)
+    best_xs = np.flatnonzero(win_sums >= max_sum - 1e-6)
+    best_x = int(min(best_xs, key=lambda idx: abs(idx - center)))
+
+    margin = max(4, round(est_pitch * 0.25))
+    left_lo = max(0, best_x - margin)
+    left_hi = min(w, best_x + 4)
+    left_slice = col_proj[left_lo:left_hi]
+    cx1 = left_lo + int(len(left_slice) - 1 - np.argmin(left_slice[::-1]))
+
+    right_lo = max(0, best_x + win - 4)
+    right_hi = min(w, best_x + win + margin)
+    right_slice = col_proj[right_lo:right_hi]
+    cx2 = right_lo + int(np.argmin(right_slice)) + 1
+
+    if cx2 - cx1 < max(8, round(est_pitch * 0.5)):
+        return 0, w
+    return cx1, min(w, cx2)
+
+
+def _line_pitch(
+    line: Line,
+    span_len: int,
+    mask: np.ndarray,
+    line_cross: float,
+    *,
+    was_wide_trimmed: bool = False,
+) -> float:
     """Return the character pitch used for segmentation and warichū detection.
 
     On vertical lines the text count includes warichū half-glyphs as full cells, which can shrink
     the text-derived pitch below the main column pitch. The main-column estimate (at least the
-    trimmed horizontal ink extent) is used there so a main glyph is not split in two.
+    trimmed horizontal ink extent) is used there so a main glyph is not split in two, unless
+    the strip was wider than one character and had to be trimmed to its dominant column.
     """
     n_chars = len(line.text.strip())
     est_pitch = (span_len / n_chars) if n_chars >= 2 else line_cross
     pitch = max(12.0, min(line_cross * 1.35, est_pitch))
     if not line.vertical:
         return pitch
+    if was_wide_trimmed and n_chars >= 8:
+        return max(12.0, est_pitch)
     ix1, ix2 = _trim_edge_bleed(mask, pitch)
-    return max(12.0, min(line_cross * 1.35, max(est_pitch, float(ix2 - ix1))))
+    cross_est = float(ix2 - ix1)
+    if n_chars >= 8:
+        cross_est = min(cross_est, est_pitch * 1.45)
+    return max(12.0, min(line_cross * 1.35, max(est_pitch, cross_est)))
 
 
 def _extract_1d_runs(proj: np.ndarray) -> list[list[int]]:
@@ -460,11 +510,27 @@ def cut_line_characters(
     if not mask.any():
         return []
 
+    assert line.box is not None
+    was_wide_trimmed = False
+    if line.vertical:
+        n_chars = len(line.text.strip())
+        if n_chars >= 8:
+            est_pitch = mask.shape[0] / n_chars
+            cx1, cx2 = _trim_wide_vertical_strip(mask, est_pitch)
+            if cx1 > 0 or cx2 < mask.shape[1]:
+                mask = mask[:, cx1:cx2]
+                x1 += cx1
+                was_wide_trimmed = True
+                if not mask.any():
+                    return []
+
     proj = mask.sum(axis=1) if line.vertical else mask.sum(axis=0)
     span_len = len(proj)
-    assert line.box is not None
-    line_cross = max(1.0, line.box.w if line.vertical else line.box.h)
-    pitch = _line_pitch(line, span_len, mask, line_cross)
+    line_cross = max(
+        1.0,
+        (float(mask.shape[1]) if was_wide_trimmed else line.box.w) if line.vertical else line.box.h,
+    )
+    pitch = _line_pitch(line, span_len, mask, line_cross, was_wide_trimmed=was_wide_trimmed)
 
     raw_runs = _extract_1d_runs(proj)
     if not raw_runs:
@@ -606,9 +672,26 @@ def find_line_warichu_blocks(
     mask = strip < max(30.0, bg - 40.0)
     if not mask.any():
         return []
-    proj = mask.sum(axis=1)
     assert line.box is not None
-    pitch = _line_pitch(line, len(proj), mask, max(1.0, line.box.w))
+    was_wide_trimmed = False
+    n_chars = len(line.text.strip())
+    if n_chars >= 8:
+        est_pitch = mask.shape[0] / n_chars
+        cx1, cx2 = _trim_wide_vertical_strip(mask, est_pitch)
+        if cx1 > 0 or cx2 < mask.shape[1]:
+            mask = mask[:, cx1:cx2]
+            x1 += cx1
+            was_wide_trimmed = True
+            if not mask.any():
+                return []
+    proj = mask.sum(axis=1)
+    pitch = _line_pitch(
+        line,
+        len(proj),
+        mask,
+        max(1.0, float(mask.shape[1]) if was_wide_trimmed else line.box.w),
+        was_wide_trimmed=was_wide_trimmed,
+    )
     raw_runs = _extract_1d_runs(proj)
     if not raw_runs:
         return []

@@ -258,3 +258,26 @@ def test_cut_typeset_page_compares_unpadded_bounds_for_duplicates(monkeypatch):
     image = Image.new("RGB", (100, 100), "white")
     line = Line(id="line", text="", vertical=True, box=Box(0, 0, 100, 100))
     assert typeset.cut_typeset_page(image, [line]) == boxes
+
+
+def test_wide_vertical_strip_with_neighbor_bleed_keeps_single_char_boxes():
+    # A 94px-wide NDL vertical line box around 10 36px-tall characters (pitch ~38px) that also
+    # catches flanking ink from left and right adjacent columns. Without wide-strip trimming, the
+    # horizontal ink extent (~94px) inflates pitch to ~94px and merges 2-3 characters into giant boxes.
+    img = Image.new("L", (140, 420), 255)
+    dr = ImageDraw.Draw(img)
+    # Main center column: 10 characters at x=50..82, pitch=38px (y=12..392)
+    for i in range(10):
+        y = 14 + i * 38
+        dr.rectangle([52, y, 82, y + 30], fill=20)
+    # Flanking neighbor columns bleeding into the strip at x=20..36 and x=98..112 (staggered vertically)
+    for i in range(10):
+        y = 26 + i * 38
+        dr.rectangle([22, y, 36, min(410, y + 26)], fill=20)
+        dr.rectangle([98, y, 112, min(410, y + 26)], fill=20)
+
+    gray = np.asarray(img, dtype=np.uint8)
+    line = _line(20, 10, 114, 396, text="一二三四五六七八九十")
+    boxes = typeset.cut_line_characters(gray, line)
+    assert len(boxes) == 10
+    assert all(b.w <= 48 and b.h <= 48 for b in boxes)
