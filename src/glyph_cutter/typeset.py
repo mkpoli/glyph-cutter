@@ -53,18 +53,13 @@ def _strip_bounds(gray: np.ndarray, line: Line, pad: int) -> tuple[int, int, int
     return x1, y1, x2, y2
 
 
-def _trim_wide_vertical_strip(mask: np.ndarray, est_pitch: float) -> tuple[int, int]:
-    """Crop a vertical strip that is much wider than `est_pitch` to its dominant character column.
-
-    NDL OCR-Lite occasionally emits vertical line boxes that include adjacent ruby or neighboring
-    columns (2x+ the character pitch). Cropping to the highest-ink window snapped to the flanking
-    inter-column valleys prevents neighbor ink from filling inter-character gaps or inflating pitch.
-    """
-    w = mask.shape[1]
-    if w <= max(16, round(est_pitch * 1.65)):
-        return 0, w
-    col_proj = mask.sum(axis=0).astype(np.float64)
-    win = max(12, min(w, round(est_pitch * 1.15)))
+def _find_dominant_column_window(
+    col_proj: np.ndarray,
+    win: int,
+    margin: int,
+    min_width: int,
+) -> tuple[int, int]:
+    w = len(col_proj)
     cs = np.concatenate(([0.0], np.cumsum(col_proj)))
     win_sums = cs[win:] - cs[:-win]
     max_sum = float(win_sums.max())
@@ -74,7 +69,6 @@ def _trim_wide_vertical_strip(mask: np.ndarray, est_pitch: float) -> tuple[int, 
     best_xs = np.flatnonzero(win_sums >= max_sum - 1e-6)
     best_x = int(min(best_xs, key=lambda idx: abs(idx - center)))
 
-    margin = max(4, round(est_pitch * 0.25))
     left_lo = max(0, best_x - margin)
     left_hi = min(w, best_x + 4)
     left_slice = col_proj[left_lo:left_hi]
@@ -85,9 +79,67 @@ def _trim_wide_vertical_strip(mask: np.ndarray, est_pitch: float) -> tuple[int, 
     right_slice = col_proj[right_lo:right_hi]
     cx2 = right_lo + int(np.argmin(right_slice)) + 1
 
-    if cx2 - cx1 < max(8, round(est_pitch * 0.5)):
+    if cx2 - cx1 < min_width:
         return 0, w
     return cx1, min(w, cx2)
+
+
+def _has_warichu_block(sub: np.ndarray, pitch: float) -> bool:
+    if sub.shape[1] < 24 or pitch < 24.0:
+        return False
+    runs = _extract_1d_runs(sub.sum(axis=1))
+    if not runs:
+        return False
+    blocks = _detect_vertical_warichu_blocks(sub, runs, pitch)
+    total_h = sum(b.e - b.s for b in blocks)
+    if total_h <= 0:
+        return False
+    warichu_h = sum(b.e - b.s for b in blocks if b.kind == "warichu")
+    return warichu_h >= 0.35 * total_h
+
+
+def _trim_wide_vertical_strip(
+    mask: np.ndarray,
+    est_pitch: float,
+    n_chars: int,
+) -> tuple[int, int]:
+    """Crop a vertical strip that is much wider than `est_pitch` to its dominant character column.
+
+    NDL OCR-Lite occasionally emits vertical line boxes that include adjacent ruby or neighboring
+    columns (2x+ the character pitch). Cropping to the highest-ink window snapped to the flanking
+    inter-column valleys prevents neighbor ink from filling inter-character gaps or inflating pitch.
+    When the strip's main ink cluster already forms a double-column warichū block (where `n_chars`
+    counts two half-glyphs per row and shrinks `est_pitch`), keep both sub-columns intact.
+    """
+    w = mask.shape[1]
+    if w <= max(16, round(est_pitch * 1.65)):
+        return 0, w
+
+    # Preserve warichū columns whose text-derived pitch underestimates main-column width.
+    eb1, eb2 = _trim_edge_bleed(mask, est_pitch)
+    eb_w = eb2 - eb1
+    if 24 <= eb_w <= max(120, round(est_pitch * 4.5)) and _has_warichu_block(mask[:, eb1:eb2], float(eb_w)):
+        return eb1, eb2
+
+    col_proj = mask.sum(axis=0).astype(np.float64)
+    win = max(12, min(w, round(est_pitch * 1.15)))
+    margin = max(4, round(est_pitch * 0.25))
+    cx1, cx2 = _find_dominant_column_window(col_proj, win, margin, max(8, round(est_pitch * 0.5)))
+
+    # If the narrow window only accounts for roughly half the characters, check whether a
+    # warichū-width window retains a valid double-column warichū block (e.g. warichū + bleed).
+    if cx1 > 0 or cx2 < w:
+        v_runs = _extract_1d_runs(mask[:, cx1:cx2].sum(axis=1))
+        if 2 <= len(v_runs) <= 0.65 * n_chars:
+            win2 = max(win, min(w, round(est_pitch * 2.3)))
+            if win2 > win:
+                wx1, wx2 = _find_dominant_column_window(
+                    col_proj, win2, max(margin, round(est_pitch * 0.35)), max(24, round(est_pitch * 1.2))
+                )
+                if _has_warichu_block(mask[:, wx1:wx2], float(wx2 - wx1)):
+                    return wx1, wx2
+
+    return cx1, cx2
 
 
 def _line_pitch(
@@ -102,8 +154,9 @@ def _line_pitch(
 
     On vertical lines the text count includes warichū half-glyphs as full cells, which can shrink
     the text-derived pitch below the main column pitch. The main-column estimate (at least the
-    trimmed horizontal ink extent) is used there so a main glyph is not split in two, unless
-    the strip was wider than one character and had to be trimmed to its dominant column.
+    trimmed horizontal ink extent) is used there so a main glyph is not split in two. When a wide
+    strip was trimmed, use the median per-run horizontal ink width so skewed columns do not inflate
+    pitch while preserving wider cleaned columns and warichū widths.
     """
     n_chars = len(line.text.strip())
     est_pitch = (span_len / n_chars) if n_chars >= 2 else line_cross
@@ -111,11 +164,18 @@ def _line_pitch(
     if not line.vertical:
         return pitch
     if was_wide_trimmed and n_chars >= 8:
+        v_runs = _extract_1d_runs(mask.sum(axis=1))
+        run_widths = [
+            int(xs[-1]) - int(xs[0]) + 1
+            for s, e in v_runs
+            if (xs := np.flatnonzero(mask[s:e, :].any(axis=0))).size > 0
+        ]
+        if len(run_widths) >= 2:
+            cross_est = float(median(run_widths))
+            return max(12.0, min(line_cross * 1.35, max(est_pitch, cross_est)))
         return max(12.0, est_pitch)
     ix1, ix2 = _trim_edge_bleed(mask, pitch)
     cross_est = float(ix2 - ix1)
-    if n_chars >= 8:
-        cross_est = min(cross_est, est_pitch * 1.45)
     return max(12.0, min(line_cross * 1.35, max(est_pitch, cross_est)))
 
 
@@ -516,7 +576,7 @@ def cut_line_characters(
         n_chars = len(line.text.strip())
         if n_chars >= 8:
             est_pitch = mask.shape[0] / n_chars
-            cx1, cx2 = _trim_wide_vertical_strip(mask, est_pitch)
+            cx1, cx2 = _trim_wide_vertical_strip(mask, est_pitch, n_chars)
             if cx1 > 0 or cx2 < mask.shape[1]:
                 mask = mask[:, cx1:cx2]
                 x1 += cx1
@@ -677,7 +737,7 @@ def find_line_warichu_blocks(
     n_chars = len(line.text.strip())
     if n_chars >= 8:
         est_pitch = mask.shape[0] / n_chars
-        cx1, cx2 = _trim_wide_vertical_strip(mask, est_pitch)
+        cx1, cx2 = _trim_wide_vertical_strip(mask, est_pitch, n_chars)
         if cx1 > 0 or cx2 < mask.shape[1]:
             mask = mask[:, cx1:cx2]
             x1 += cx1
