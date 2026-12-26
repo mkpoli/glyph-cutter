@@ -43,17 +43,19 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
-The notices of the libraries inside ONNX Runtime:
-https://github.com/microsoft/onnxruntime/blob/main/ThirdPartyNotices.txt
 """
 
-MICROSOFT_LIBRARIES = """DirectML.dll is passed on under the licence of Microsoft.AI.DirectML:
-https://www.nuget.org/packages/Microsoft.AI.DirectML
+# The texts in `licences/` belong to these versions. With another version, renew them.
+TEXTS_FOR = {"ort-sys": "2.0.0-rc.15", "mupdf-sys": "0.8.0"}
 
-The msvcp140 and vcruntime140 files are passed on under the terms for Visual Studio's redistributable code:
-https://learn.microsoft.com/visualstudio/releases/2022/redistribution
+JPEG = "This software is based in part on the work of the Independent JPEG Group."
+
+MICROSOFT = """The msvcp140 and vcruntime140 files are passed on under the terms for Visual Studio's
+redistributable code: https://learn.microsoft.com/visualstudio/releases/2022/redistribution
 """
+
+# Parts of MuPDF's third-party folder that are not built into the program.
+UNUSED = {"curl", "freeglut", "leptonica", "plugins", "tesseract", "utils", "zint", "zxing-cpp"}
 
 
 def pdf_of(jpeg: bytes, width: int, height: int) -> bytes:
@@ -126,17 +128,21 @@ def crates(target: str) -> Iterator[dict]:
 def licence_files(folder: Path) -> Iterator[Path]:
     """The licence files of a package and of the C libraries it carries."""
     for path, folders, names in os.walk(folder):
-        folders[:] = sorted(name for name in folders if name not in {"src", "tests", "examples", "docs"})
+        folders[:] = sorted(name for name in folders if name not in {"src", "tests", "examples"} | UNUSED)
         for name in sorted(names):
             if name.lower().startswith(LICENCE_NAMES) and not name.lower().endswith(CODE):
                 yield Path(path) / name
 
 
 def licences(target: str) -> str:
-    parts = [f"ONNX Runtime\n\n{ONNX_RUNTIME}"]
+    parts = [JPEG, f"ONNX Runtime\n\n{ONNX_RUNTIME}"]
     if "windows" in target:
-        parts.append(f"Microsoft libraries beside the program\n\n{MICROSOFT_LIBRARIES}")
+        parts.append(f"Microsoft libraries beside the program\n\n{MICROSOFT}")
+    for file in sorted((CRATE / "licences").iterdir()):
+        parts.append(f"{file.name}\n\n{file.read_text(encoding='utf-8', errors='replace').strip()}")
     for package in crates(target):
+        if TEXTS_FOR.get(package["name"], package["version"]) != package["version"]:
+            sys.exit(f"{package['name']} is now {package['version']}: renew licences/, then TEXTS_FOR")
         folder = Path(package["manifest_path"]).parent
         parts.append(f"{package['name']} {package['version']}: {package['license'] or 'see below'}\n"
                      f"{package['repository'] or ''}")
@@ -146,10 +152,9 @@ def licences(target: str) -> str:
     return f"\n\n{'=' * 80}\n\n".join(parts) + "\n"
 
 
-def windows_libraries(built: Path) -> Iterator[Path]:
-    """The libraries the Windows program loads that a computer may lack: DirectML in the version ONNX Runtime
-    was built for, which cargo puts beside the program, and Microsoft's C++ runtime from Visual Studio."""
-    yield built / "DirectML.dll"
+def windows_libraries() -> Iterator[Path]:
+    """Microsoft's C++ runtime from Visual Studio, which a computer may lack. DirectML, which the program also
+    loads, comes with Windows: Microsoft's terms for the copy cargo fetches do not go with the AGPL."""
     vswhere = Path(os.environ["PROGRAMFILES(X86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
     found = subprocess.run(
         [vswhere, "-latest", "-products", "*", "-property", "installationPath"],
@@ -160,6 +165,12 @@ def windows_libraries(built: Path) -> Iterator[Path]:
         sys.exit("Visual Studio has no C++ runtime to pass on")
     for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
         yield runtimes[-1] / name
+
+
+def agpl() -> bytes:
+    """The licence of the program as a whole, which MuPDF sets."""
+    folder = next(Path(one["manifest_path"]).parent for one in crates(host()) if one["name"] == "mupdf-sys")
+    return (folder / "mupdf/COPYING").read_bytes()
 
 
 def host() -> str:
@@ -183,11 +194,12 @@ def main() -> None:
     files = {
         program.name: program.read_bytes(),
         "README.md": (ROOT / "docs/programs.md").read_bytes(),
-        "LICENSE.txt": (ROOT / "LICENSE").read_bytes(),
+        "LICENSE.txt": agpl(),
+        "LICENSE-glyph-cutter.txt": (ROOT / "LICENSE").read_bytes(),
         "THIRD-PARTY-LICENSES.txt": licences(host()).encode(),
     }
     if windows:
-        files |= {library.name: library.read_bytes() for library in windows_libraries(args.built)}
+        files |= {library.name: library.read_bytes() for library in windows_libraries()}
     args.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as folder:
         for file, content in files.items():

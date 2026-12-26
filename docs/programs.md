@@ -4,7 +4,7 @@
 
 | Computer | File on the [releases page](https://github.com/mkpoli/glyph-cutter/releases) |
 | --- | --- |
-| Windows, 64-bit | `glyph-cutter-…-windows-x86_64.zip` |
+| Windows 11, 64-bit | `glyph-cutter-…-windows-x86_64.zip` |
 | macOS, Apple silicon | `glyph-cutter-…-macos-arm64.tar.gz` |
 | Linux, x86-64, glibc 2.38 or later (Ubuntu 24.04, Debian 13) | `glyph-cutter-…-linux-x86_64.tar.gz` |
 
@@ -32,7 +32,7 @@ macOS and Linux:
 ./glyph-cutter cut book.pdf --pages 1-3 --out crops
 ```
 
-Without `--pages`, the whole book is cut. `glyph-cutter cut --help` lists the options, and the
+Without `--pages`, the whole book is cut. `cut --help` in place of `cut …` lists the options, and the
 [main README](https://github.com/mkpoli/glyph-cutter#readme) explains them and the files written.
 
 ## If the system stops the program
@@ -44,7 +44,8 @@ The programs are not signed, so Windows and macOS warn about them the first time
 
 ## Check the download
 
-`SHA256SUMS` on the releases page lists the checksum of each file. Compare it with the one shown by:
+`SHA256SUMS` on the releases page lists the checksum of each file. Compare it with
+the one these commands show in the folder you downloaded to:
 
 ```sh
 sha256sum glyph-cutter-*.tar.gz                                # Linux
@@ -57,6 +58,10 @@ Get-FileHash glyph-cutter-*.zip                                # Windows
 
 ## Licences
 
-The code is MIT. The programs read PDFs with MuPDF, which is AGPL-3.0, so the programs as a whole are passed on
-under the AGPL-3.0. Their source is this repository at the version's tag, with the libraries `rust/Cargo.lock`
-names. `THIRD-PARTY-LICENSES.txt` in each file holds the licences of those libraries.
+The programs read PDFs with MuPDF, which is AGPL-3.0, so each program as a whole is under the AGPL-3.0
+(`LICENSE.txt`). The code of glyph-cutter itself is MIT (`LICENSE-glyph-cutter.txt`), and
+`THIRD-PARTY-LICENSES.txt` holds the licences of the libraries.
+
+The source is this repository at the version's tag, together with the libraries at the versions in
+`rust/Cargo.lock`. Cargo fetches them from crates.io; MuPDF's own source is inside the crate
+[`mupdf-sys`](https://crates.io/crates/mupdf-sys).
