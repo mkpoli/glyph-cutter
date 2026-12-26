@@ -889,9 +889,6 @@ pub fn read(
         let own: Vec<&[f64]> = places.by_ref().take(work.spans.len()).map(|at| &*rows[at]).collect();
         for token in &work.tokens {
             let mut buffer = [0; 4];
-            // The published class list names classes `U+306E`, not `の`, so no token is found in it and
-            // every token costs the floor. The Python package behaves so too; see "A quirk kept as it
-            // is" in the README.
             let positions: Vec<usize> = token
                 .code_points
                 .iter()

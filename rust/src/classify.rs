@@ -44,7 +44,19 @@ pub trait Classify {
     }
 }
 
+/// The character a `U+306E` name stands for, or the name itself. `None` for a code point no character has.
+fn class_name(name: &str) -> Option<String> {
+    match name.strip_prefix("U+") {
+        Some(hex) if (4..=6).contains(&hex.len()) && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            u32::from_str_radix(hex, 16).ok().and_then(char::from_u32).map(String::from)
+        }
+        _ => Some(name.to_owned()),
+    }
+}
+
 /// The class order of a `classes.json`, which is a list or an object with a `classes` key.
+///
+/// A character may be named by itself or by its code point; either way it is returned as itself.
 pub fn read_classes(path: &Path) -> Result<Vec<String>> {
     let name = path.display();
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {name}"))?;
@@ -54,6 +66,9 @@ pub fn read_classes(path: &Path) -> Result<Vec<String>> {
         list.and_then(|list| list.iter().map(|class| class.as_str().map(str::to_owned)).collect());
     let Some(classes) = classes.filter(|classes| !classes.is_empty()) else {
         bail!("{name}: expected a list of class names, or an object with a 'classes' list");
+    };
+    let Some(classes) = classes.iter().map(|name| class_name(name)).collect::<Option<Vec<_>>>() else {
+        bail!("{name}: a class name is not a Unicode code point");
     };
     if classes.iter().collect::<std::collections::HashSet<_>>().len() != classes.len() {
         bail!("{name}: the class list repeats a name");
@@ -264,6 +279,15 @@ mod tests {
         assert_eq!(grey.pixel(20, 20), [0]);
         assert_eq!(grey.pixel(14, 0), [255]);
         assert_eq!(grey.pixel(15, 0), [0]);
+    }
+
+    #[test]
+    fn code_points_name_their_characters() {
+        assert_eq!(class_name("U+306E").as_deref(), Some("の"));
+        assert_eq!(class_name("U+20BB7").as_deref(), Some("\u{20bb7}"));
+        assert_eq!(class_name("の").as_deref(), Some("の"));
+        assert_eq!(class_name("other").as_deref(), Some("other"));
+        assert_eq!(class_name("U+FFFFFF"), None);
     }
 
     #[test]
