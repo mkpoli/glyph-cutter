@@ -247,7 +247,7 @@ def record() -> dict:
         "cut_page": cut_page,
         "cut_inner_areas": pieces(segment.cut_inner_areas(page, detector, classifier, framing, found)),
         "lines_cut": placements(cutter.cut(lines, detections, page, classifier)),
-        # The published class list names no character, so every token costs the same and ties abound.
+        # This class list names none of the characters, so every token costs the same and ties abound.
         "lines_cut_unknown": placements(plain.cut(lines, detections, page, Classifier("abcde"))),
     }
 

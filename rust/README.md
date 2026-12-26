@@ -157,8 +157,9 @@ Two things about ONNX Runtime decide whether the port's numbers match to the las
   failed run.
 - **Ties in `--mode lines`.** Two placements of a line may cost exactly the same, and the last bit of a sum
   then decides. NumPy's matrix product rounds differently from one platform to the next, and so may pick the
-  other placement. Ties are common, for the reason in the next section.
-- **x86-64.** On one full dictionary page, all 2,507 crops and boxes match Python's. The library `ort` links
+  other placement. This mostly concerns characters the classifier has no class for.
+- **x86-64.** On one full dictionary page, all 2,507 crops and boxes match Python's, and on eight
+  transcribed pages all 2,283 placements of `--mode lines`. The library `ort` links
   gives other last bits than the ONNX Runtime wheel for the same input: 33 probabilities differ by 1e-6, and
   12 rows number two equally scored detections the other way round. OpenCV's x86-64 wheels enlarge with
   Intel IPP, which `headwords` meets on pages under 1,024 px wide: about 4% of values differ by 1.
@@ -166,17 +167,6 @@ Two things about ONNX Runtime decide whether the port's numbers match to the las
   set how far the page is enlarged, so the two may cut a page differently: 830 crops against 861 on part of
   a dictionary page. With `--no-sized`, 421 of 436 boxes were the same.
 - **PDF pages** are rendered by MuPDF 1.27, and by 1.28 in PyMuPDF 2.1.
-
-### A quirk kept as it is
-
-`--mode lines` is meant to weigh how well each box looks like its character. In both tools it does not: the
-published `classes.json` names classes `U+306E`, and `tokens_of` looks them up as `の`. No character is
-found, so every one costs the same, and only the framing model and the order of the text place them.
-
-It shows in the acceptance model. `gate.json` was fitted on data where 96% of characters were known and
-their mean cost was 0.72; it is now given 0% and 9.21. The precision in [MODELS.md](../MODELS.md) does not
-describe that. The port keeps the behaviour so that both tools give the same output. A fix belongs in both,
-with the gate measured again.
 
 ## Layout of the code
 

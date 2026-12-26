@@ -121,7 +121,7 @@ def collect(args: argparse.Namespace) -> None:
             pairs = [
                 (line, [(unit["box"], None) for unit in truth])
                 for line, truth in cuts.lines_of(page)
-                if len(cut.tokens_of(line)) == len(truth)
+                if len(cut.tokens_of(line.text)) == len(truth)
             ]
         truths = {line.id: truth for line, truth in pairs}
         detections = [Detection(box=box, score=score) for box, score in detector.boxes_sized(image)]

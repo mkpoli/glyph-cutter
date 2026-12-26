@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ STD = 0.226
 OTHER = "other"
 CLASSES_NAME = "classes.json"
 CHUNK = 32
+CODE_POINT = re.compile(r"U\+[0-9A-Fa-f]{4,6}")
 
 
 class ClassifierError(RuntimeError):
@@ -62,22 +64,39 @@ def crop_array(crop: Image.Image, *, size: int = SIZE) -> np.ndarray:
     return np.ascontiguousarray(np.repeat(array[None], 3, axis=0)[None])
 
 
+def class_name(name: str) -> str:
+    """The character a `U+306E` name stands for, or the name itself."""
+    if not CODE_POINT.fullmatch(name):
+        return name
+    point = int(name[2:], 16)
+    if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+        raise ClassifierError(f"{name} is not a character")
+    return chr(point)
+
+
 def read_classes(path: Path | str) -> list[str]:
-    """The class order of a `classes.json`, which is a list or an object with a `classes` key."""
+    """The class order of a `classes.json`, which is a list or an object with a `classes` key.
+
+    A character may be named by itself or by its code point; either way it is returned as itself.
+    """
     file = Path(path)
     document = json.loads(file.read_text(encoding="utf-8"))
     classes = document.get("classes") if isinstance(document, dict) else document
     if not isinstance(classes, list) or not classes or not all(isinstance(name, str) for name in classes):
         raise ClassifierError(f"{file}: expected a list of class names, or an object with a 'classes' list")
+    try:
+        classes = [class_name(name) for name in classes]
+    except ClassifierError as error:
+        raise ClassifierError(f"{file}: {error}") from error
     if len(set(classes)) != len(classes):
         raise ClassifierError(f"{file}: the class list repeats a name")
-    return list(classes)
+    return classes
 
 
 def classes_for(onnx_path: Path | str, classes: Sequence[str] | Path | str | None = None) -> list[str]:
     """The class list of an export: what the caller gave, or `classes.json` near the export."""
     if classes is not None and not isinstance(classes, (str, Path)):
-        return [str(name) for name in classes]
+        return [class_name(str(name)) for name in classes]
     if isinstance(classes, (str, Path)):
         return read_classes(classes)
     export = Path(onnx_path)

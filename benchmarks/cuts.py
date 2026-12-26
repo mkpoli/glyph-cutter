@@ -129,7 +129,7 @@ def reviewed_lines_of(
                 line,
                 [
                     (right.get((line.id, token)), wrong.get((line.id, token)))
-                    for token in range(len(cut.tokens_of(line)))
+                    for token in range(len(cut.tokens_of(line.text)))
                 ],
             )
         )
@@ -212,7 +212,7 @@ def run(args: argparse.Namespace) -> None:
             image, page = shrunk(image, page, args.shrink)
         pairs = []
         for line, truth in lines_of(page, slack=args.slack):
-            if len(cut.tokens_of(line)) == len(truth):
+            if len(cut.tokens_of(line.text)) == len(truth):
                 pairs.append((line, truth))
             else:
                 totals[page["title"]]["lines-skipped"] += 1
