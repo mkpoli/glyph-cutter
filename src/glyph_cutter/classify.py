@@ -66,7 +66,12 @@ def crop_array(crop: Image.Image, *, size: int = SIZE) -> np.ndarray:
 
 def class_name(name: str) -> str:
     """The character a `U+306E` name stands for, or the name itself."""
-    return chr(int(name[2:], 16)) if CODE_POINT.fullmatch(name) else name
+    if not CODE_POINT.fullmatch(name):
+        return name
+    point = int(name[2:], 16)
+    if point > 0x10FFFF or 0xD800 <= point <= 0xDFFF:
+        raise ClassifierError(f"{name} is not a character")
+    return chr(point)
 
 
 def read_classes(path: Path | str) -> list[str]:
@@ -81,8 +86,8 @@ def read_classes(path: Path | str) -> list[str]:
         raise ClassifierError(f"{file}: expected a list of class names, or an object with a 'classes' list")
     try:
         classes = [class_name(name) for name in classes]
-    except (ValueError, OverflowError) as error:
-        raise ClassifierError(f"{file}: a class name is not a Unicode code point") from error
+    except ClassifierError as error:
+        raise ClassifierError(f"{file}: {error}") from error
     if len(set(classes)) != len(classes):
         raise ClassifierError(f"{file}: the class list repeats a name")
     return classes
@@ -91,7 +96,7 @@ def read_classes(path: Path | str) -> list[str]:
 def classes_for(onnx_path: Path | str, classes: Sequence[str] | Path | str | None = None) -> list[str]:
     """The class list of an export: what the caller gave, or `classes.json` near the export."""
     if classes is not None and not isinstance(classes, (str, Path)):
-        return [str(name) for name in classes]
+        return [class_name(str(name)) for name in classes]
     if isinstance(classes, (str, Path)):
         return read_classes(classes)
     export = Path(onnx_path)

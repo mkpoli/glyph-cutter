@@ -288,6 +288,7 @@ mod tests {
         assert_eq!(class_name("の").as_deref(), Some("の"));
         assert_eq!(class_name("other").as_deref(), Some("other"));
         assert_eq!(class_name("U+FFFFFF"), None);
+        assert_eq!(class_name("U+D800"), None);
     }
 
     #[test]
