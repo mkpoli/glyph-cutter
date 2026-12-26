@@ -617,9 +617,11 @@ def cut_headwords(
             page_dir = out / "crops" / page.source_id / f"p{page.number:04d}"
             dets = detector.detect(image, order=order)
             for index, det in enumerate(dets, start=1):
-                square = crop.square(det.box, image.size, padding=padding)
-                cut_im = crop.cut(image, square, size=size, paper=paper)
-                file_path = crop.save(cut_im, page_dir / f"{index:04d}", fmt=format, quality=quality)
+                square_image, square = crop.crop_square(
+                    image, det.box, padding=padding, size=size, paper=paper
+                )
+                file_path = page_dir / f"{index:04d}.{crop.extension(format)}"
+                crop.save_crop(square_image, file_path, format=format, quality=quality)
                 manifest.add(
                     {
                         "source": str(page.source),
@@ -635,23 +637,23 @@ def cut_headwords(
                 )
                 crop_count += 1
     finally:
-        manifest.close()
-
-    run_info = {
-        "version": VERSION,
-        "mode": "headwords",
-        "model": str(onnx_path),
-        "pages": page_count,
-        "crops": crop_count,
-        "score": score,
-        "nms": nms,
-        "order": order,
-        "padding": padding,
-        "size": size,
-        "seconds": round(time.time() - started, 2),
-    }
-    (out / "run.json").write_text(json.dumps(run_info, indent=2) + "\n", encoding="utf-8")
-    typer.echo(f"{page_count} pages, {crop_count} headword crops -> {out} ({run_info['seconds']}s)")
+        seconds = round(time.time() - started, 2)
+        manifest.close(
+            {
+                "version": VERSION,
+                "mode": "headwords",
+                "model": str(onnx_path),
+                "pages": page_count,
+                "crops": crop_count,
+                "score": score,
+                "nms": nms,
+                "order": order,
+                "padding": padding,
+                "size": size,
+                "seconds": seconds,
+            }
+        )
+    typer.echo(f"{page_count} pages, {crop_count} headword crops -> {out} ({seconds}s)")
 
 
 @app.command("info")
