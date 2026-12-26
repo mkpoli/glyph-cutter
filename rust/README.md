@@ -150,9 +150,6 @@ Two things about ONNX Runtime decide whether the port's numbers match to the las
 
 - **PNG files** hold the same pixels, but are compressed at level 6 where Pillow's `optimize` takes level 9.
   They come out about 6% larger, in about a tenth of the time. JPEG and WebP bytes may differ too.
-- **`headwords`** works here. In the Python package the command stops with an error: it calls
-  functions that `crop.py` does not have. The port writes the rows that code describes, and its detections
-  match the Python detector's.
 - **Help and error texts** are laid out differently. Exit codes are the same: 2 for a bad option, 1 for a
   failed run.
 - **Ties in `--mode lines`.** Two placements of a line may cost exactly the same, and the last bit of a sum
