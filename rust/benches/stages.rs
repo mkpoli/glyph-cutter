@@ -14,6 +14,7 @@ use glyph_cutter::detect::{Detector, FindBoxes};
 use glyph_cutter::ink::{PageInk, ink_map};
 use glyph_cutter::layout::{self, Profile};
 use glyph_cutter::onnx::Device;
+use glyph_cutter::pool::at_once;
 use glyph_cutter::schema::{Line, Rect};
 use glyph_cutter::{crop, typeset};
 use serde_json::Value;
@@ -72,8 +73,10 @@ fn stages(c: &mut Criterion) {
             .map(|at| crop::crop_square(&page, &boxes[at % boxes.len()], 0.08, 0, paper).0)
             .collect();
         group.sample_size(10).measurement_time(Duration::from_secs(8));
-        group.bench_function("detect_page", |b| b.iter(|| detector.boxes(black_box(&page))));
-        group.bench_function("classify_64", |b| b.iter(|| classifier.probabilities(black_box(&crops))));
+        group.bench_function("detect_page", |b| b.iter(|| at_once(detector.boxes(black_box(&page)))));
+        group.bench_function("classify_64", |b| {
+            b.iter(|| at_once(classifier.probabilities(black_box(&crops))))
+        });
     }
     group.finish();
 }

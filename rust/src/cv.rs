@@ -343,6 +343,10 @@ pub fn median_blur(image: &Gray, size: usize) -> Gray {
     let cores = crate::pool::cores();
     // A band starts by counting `size` rows, so thin bands are not worth a thread.
     let rows = image.height.div_ceil(cores).max(2 * size);
+    if rows >= image.height {
+        median_rows(image, size, 0, &mut out.data);
+        return out;
+    }
     std::thread::scope(|scope| {
         for (index, band) in out.data.chunks_mut((rows * image.width).max(1)).enumerate() {
             scope.spawn(move || median_rows(image, size, index * rows, band));

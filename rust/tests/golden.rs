@@ -8,6 +8,7 @@ use glyph_cutter::classify::Classify;
 use glyph_cutter::cut::{Cutter, Logistic};
 use glyph_cutter::detect::FindBoxes;
 use glyph_cutter::layout::{self, Profile};
+use glyph_cutter::pool::at_once;
 use glyph_cutter::raster::Rgb;
 use glyph_cutter::schema::{Detection, Line, PageLayout, Piece, Rect};
 use glyph_cutter::segment::{self, Options, Reading, Style};
@@ -88,7 +89,7 @@ impl Classify for MeanGrey {
         &self.0
     }
 
-    fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
+    async fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
         let row = |image: &Rgb| {
             let sum: u64 = image.data.iter().map(|&value| value as u64).sum();
             let mean = sum as f64 / (image.data.len() * 255) as f64;
@@ -105,7 +106,7 @@ struct Recorded {
 }
 
 impl FindBoxes for Recorded {
-    fn boxes(&mut self, image: &Rgb) -> Result<Vec<Detection>> {
+    async fn boxes(&mut self, image: &Rgb) -> Result<Vec<Detection>> {
         let (x, y) = self.origin;
         let (x2, y2) = (x + image.width as f64, y + image.height as f64);
         let inside = |r: &Rect| x <= r.x && y <= r.y && r.x2() <= x2 && r.y2() <= y2;
@@ -114,8 +115,8 @@ impl FindBoxes for Recorded {
         Ok(own.map(|found| Detection { rect: shifted(found.rect), ..*found }).collect())
     }
 
-    fn boxes_sized(&mut self, image: &Rgb) -> Result<Vec<Detection>> {
-        self.boxes(image)
+    async fn boxes_sized(&mut self, image: &Rgb) -> Result<Vec<Detection>> {
+        self.boxes(image).await
     }
 }
 
@@ -181,7 +182,8 @@ fn an_untranscribed_page_cuts_the_same_in_every_style() {
     ];
     for (name, style) in styles {
         let options = Options { style, ..Options::default() };
-        let pieces = segment::cut_page(&detections(), &PAGE, &mut MeanGrey::new(), &framing(), &options);
+        let pieces =
+            at_once(segment::cut_page(&detections(), &PAGE, &mut MeanGrey::new(), &framing(), &options));
         let pieces = segment::ordered(pieces.expect("cutting the page"), Reading::Rtl);
         assert_pieces(name, &pieces, &EXPECTED["cut_page"][name]);
     }
@@ -193,7 +195,7 @@ fn inner_areas_cut_the_same() {
     // `cut_inner_areas` crops eight pixels round the area.
     let origin = (layout.inner_areas[0].x - 8.0, layout.inner_areas[0].y - 8.0);
     let mut detector = Recorded { origin, detections: detections() };
-    let pieces = segment::cut_inner_areas(
+    let pieces = at_once(segment::cut_inner_areas(
         &PAGE,
         &mut detector,
         &mut MeanGrey::new(),
@@ -202,7 +204,7 @@ fn inner_areas_cut_the_same() {
         true,
         Reading::Rtl,
         &Options::default(),
-    );
+    ));
     assert_pieces("inner areas", &pieces.expect("cutting the areas"), &EXPECTED["cut_inner_areas"]);
 }
 
@@ -219,7 +221,8 @@ fn lines_of_unknown_characters_break_ties_the_same() {
 fn assert_lines(mut classifier: MeanGrey, want: &Value) {
     let gate = Logistic::parse(&EXPECTED["models"]["gate"]).expect("the gate");
     let cutter = Cutter { framing: Some(framing()), gate: Some(gate) };
-    let placed = cutter.cut(&lines(), &detections(), &PAGE, &mut classifier).expect("cutting the lines");
+    let placed =
+        at_once(cutter.cut(&lines(), &detections(), &PAGE, &mut classifier)).expect("cutting the lines");
     let want = list(want);
     assert_eq!(placed.len(), want.len());
     for (line, (got, want)) in placed.iter().zip(want).enumerate() {

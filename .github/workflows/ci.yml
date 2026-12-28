@@ -22,3 +22,6 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y nasm libclang-dev
       - run: rustup update stable && rustup default stable
       - run: cargo test
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo build --locked --target wasm32-unknown-unknown
+        working-directory: rust/web

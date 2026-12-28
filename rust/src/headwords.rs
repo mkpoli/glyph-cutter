@@ -10,9 +10,9 @@ use anyhow::{Result, bail};
 
 use crate::cv;
 use crate::num::round_even;
-use crate::onnx::{Device, Model, Tensor};
+use crate::onnx::{Device, Model};
 use crate::raster::Rgb;
-use crate::schema::{Detection, Rect};
+use crate::schema::{Detection, Rect, Tensor};
 
 const STRIDE: f32 = 4.0;
 const TARGET_WIDTH: usize = 1024;

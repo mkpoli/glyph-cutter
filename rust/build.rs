@@ -20,7 +20,7 @@ fn keep_the_jpeg_libraries_apart() {
     if pdf && !std::env::var("CFLAGS").unwrap_or_default().contains(SWITCH) {
         println!(
             "cargo:error=CFLAGS lacks -D{SWITCH}, which keeps MuPDF's libjpeg apart from libjpeg-turbo. Build \
-             in this crate's directory, set CFLAGS=-D{SWITCH}, or leave PDF input out: --no-default-features"
+             in this crate's directory, set CFLAGS=-D{SWITCH}, or leave PDF input out: --no-default-features --features native"
         );
         std::process::exit(1);
     }

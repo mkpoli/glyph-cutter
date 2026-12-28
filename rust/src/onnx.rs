@@ -10,6 +10,7 @@ use ort::session::builder::{AutoDevicePolicy, GraphOptimizationLevel};
 use ort::value::{TensorRef, ValueType};
 
 use crate::pool::share;
+use crate::schema::Tensor;
 
 /// Where a model runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,14 +21,6 @@ pub enum Device {
     Cpu,
     /// As `Auto`: without CUDA the CPU is used, and the run says so.
     Cuda,
-}
-
-/// A float32 tensor.
-#[derive(Clone, Debug)]
-pub struct Tensor {
-    pub name: String,
-    pub shape: Vec<usize>,
-    pub data: Vec<f32>,
 }
 
 /// A loaded model with one image input.
