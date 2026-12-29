@@ -5,6 +5,8 @@ Web; this code finds the layout, prepares what the models read and decides the b
 
 ```sh
 rustup target add wasm32-unknown-unknown
+# The file names its sources in its error messages; this keeps your home folder out of them.
+export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
 wasm-pack build --release --target web --out-name glyph_cutter   # writes pkg/
 ```
 
