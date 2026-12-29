@@ -90,7 +90,9 @@ impl Classify for Classifier {
             }
             let outputs = run(&self.run, &input, BATCH).await?;
             let probs = outputs.iter().find(|output| output.name == "probs");
-            let read = probs.or(outputs.first()).map(|output| &output.data[..]).unwrap_or_default();
+            let logits = outputs.iter().find(|output| output.name.contains("logit"));
+            let read =
+                probs.or(logits).or(outputs.first()).map(|output| &output.data[..]).unwrap_or_default();
             let width = read.len() / BATCH;
             if width != self.classes.len() {
                 let expected = self.classes.len();
@@ -116,7 +118,8 @@ impl Page {
     /// A page from a canvas's pixels. What is transparent shows white paper.
     #[wasm_bindgen(constructor)]
     pub fn new(width: usize, height: usize, rgba: &[u8]) -> Result<Page, JsValue> {
-        if rgba.len() != width * height * 4 || rgba.is_empty() {
+        let bytes = width.checked_mul(height).and_then(|pixels| pixels.checked_mul(4));
+        if bytes != Some(rgba.len()) || rgba.is_empty() {
             return Err(failure("the pixels do not fill the page"));
         }
         let mut data = Vec::with_capacity(width * height * 3);
@@ -143,6 +146,9 @@ impl Page {
         size: usize,
         rtl: bool,
     ) -> Result<String, JsValue> {
+        if classes == 0 || size == 0 {
+            return Err(failure("the classifier needs classes and a crop size"));
+        }
         let model = serde_json::from_str(&frame).map_err(failure)?;
         let framing = Logistic::parse(&model).map_err(failure)?;
         let found = layout::analyze(&self.0, Profile::Auto);
