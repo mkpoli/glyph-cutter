@@ -1,11 +1,24 @@
 //! Work shared between threads.
 
+use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc;
+use std::task::{Context, Poll, Waker};
 
 /// How many threads the machine runs at once.
 pub fn cores() -> usize {
     std::thread::available_parallelism().map_or(1, usize::from)
+}
+
+/// Runs a future that never waits, as every one is whose models answer at once.
+///
+/// Finding and reading characters is written as futures because a browser answers a model's run later.
+pub fn at_once<T>(future: impl Future<Output = T>) -> T {
+    let mut context = Context::from_waker(Waker::noop());
+    match pin!(future).poll(&mut context) {
+        Poll::Ready(result) => result,
+        Poll::Pending => unreachable!("a model that answers at once made its caller wait"),
+    }
 }
 
 /// The results of `work` for `0..count`, in order. Each worker has a thread, and takes the next item until

@@ -267,7 +267,12 @@ impl Column<'_> {
 
 /// Has the classifier read what decides the columns' cuts: `pieces_of` then finds the pieces it would find
 /// had every candidate been read.
-fn settle(found: &mut [Column], reader: &mut Reader, framing: &Logistic, options: &Options) -> Result<()> {
+async fn settle(
+    found: &mut [Column<'_>],
+    reader: &mut Reader<'_, impl Classify>,
+    framing: &Logistic,
+    options: &Options,
+) -> Result<()> {
     reader.favour(&mut found.iter_mut().map(|column| &mut column.work).collect::<Vec<_>>());
     let alone: HashMap<usize, usize> = found
         .iter()
@@ -301,7 +306,7 @@ fn settle(found: &mut [Column], reader: &mut Reader, framing: &Logistic, options
                 Some((&mut column.work, wanted.remove(&at)?)).inspect(|_| open.push(at))
             })
             .collect();
-        reader.read(&mut works)?;
+        reader.read(&mut works).await?;
     }
 }
 
@@ -328,29 +333,29 @@ fn pieces_of(found: &[Column], framing: &Logistic, options: &Options) -> Vec<Pie
 }
 
 /// The character boxes of a page with no transcription.
-pub fn cut_page(
+pub async fn cut_page(
     detections: &[Detection],
     image: &Rgb,
-    classifier: &mut dyn Classify,
+    classifier: &mut impl Classify,
     framing: &Logistic,
     options: &Options,
 ) -> Result<Vec<Piece>> {
     if detections.is_empty() {
         return Ok(Vec::new());
     }
-    cut_on_ink(detections, image, &PageInk::new(ink_map(image)), classifier, framing, options)
+    cut_on_ink(detections, image, &PageInk::new(ink_map(image)), classifier, framing, options).await
 }
 
-fn cut_on_ink(
+async fn cut_on_ink(
     detections: &[Detection],
     image: &Rgb,
     ink: &PageInk,
-    classifier: &mut dyn Classify,
+    classifier: &mut impl Classify,
     framing: &Logistic,
     options: &Options,
 ) -> Result<Vec<Piece>> {
     let mut found = columns_of(detections, ink, options.style);
-    settle(&mut found, &mut Reader::new(image, classifier, framing), framing, options)?;
+    settle(&mut found, &mut Reader::new(image, classifier, framing), framing, options).await?;
     Ok(pieces_of(&found, framing, options))
 }
 
@@ -359,10 +364,10 @@ fn cut_on_ink(
 /// Cropping to the area first keeps the detector's thresholds clear of scanner beds, borders and blank
 /// leaves, and reads fewer tiles.
 #[allow(clippy::too_many_arguments)]
-pub fn cut_inner_areas(
+pub async fn cut_inner_areas(
     image: &Rgb,
-    detector: &mut dyn FindBoxes,
-    classifier: &mut dyn Classify,
+    detector: &mut impl FindBoxes,
+    classifier: &mut impl Classify,
     framing: &Logistic,
     layout: &PageLayout,
     sized: bool,
@@ -384,7 +389,7 @@ pub fn cut_inner_areas(
             continue;
         }
         let crop = image.crop(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
-        let found = if sized { detector.boxes_sized(&crop)? } else { detector.boxes(&crop)? };
+        let found = if sized { detector.boxes_sized(&crop).await? } else { detector.boxes(&crop).await? };
         let detections: Vec<Detection> = found
             .into_iter()
             .map(|found| {
@@ -400,7 +405,7 @@ pub fn cut_inner_areas(
             continue;
         }
         let ink = ink.get_or_insert_with(|| PageInk::new(ink_map(image)));
-        let own = cut_on_ink(&detections, image, ink, classifier, framing, options)?;
+        let own = cut_on_ink(&detections, image, ink, classifier, framing, options).await?;
         pieces.extend(ordered(own, reading));
     }
     Ok(pieces)
@@ -428,6 +433,7 @@ pub fn ordered(mut pieces: Vec<Piece>, reading: Reading) -> Vec<Piece> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pool::at_once;
 
     fn piece(x: f64, y: f64) -> Piece {
         Piece { rect: Rect::new(x, y, 20.0, 20.0), kind: Kind::Box, probability: 1.0, detections: vec![] }
@@ -474,7 +480,7 @@ mod tests {
             &self.0
         }
 
-        fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
+        async fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
             self.1 += crops.len();
             let row = |crop: &Rgb| {
                 let sum: usize = crop.data.iter().map(|&value| value as usize).sum();
@@ -487,8 +493,8 @@ mod tests {
             Ok(crops.iter().map(row).collect())
         }
 
-        fn probabilities_alone(&mut self, crop: &Rgb) -> Result<Vec<f64>> {
-            let mut row = self.probabilities(std::slice::from_ref(crop))?.remove(0);
+        async fn probabilities_alone(&mut self, crop: &Rgb) -> Result<Vec<f64>> {
+            let mut row = self.probabilities(std::slice::from_ref(crop)).await?.remove(0);
             row[0] *= 0.99;
             Ok(row)
         }
@@ -542,11 +548,11 @@ mod tests {
             let mut classifier = Erratic((0..40).map(|at| at.to_string()).collect(), 0);
             let mut every = columns_of(&detections, &ink, style);
             let mut works: Vec<&mut Work> = every.iter_mut().map(|column| &mut column.work).collect();
-            cut::read(&mut works, &page, &mut classifier, Some(&framing)).unwrap();
+            at_once(cut::read(&mut works, &page, &mut classifier, Some(&framing))).unwrap();
             let all = std::mem::take(&mut classifier.1);
             let mut found = columns_of(&detections, &ink, style);
             let mut reader = Reader::new(&page, &mut classifier, &framing);
-            settle(&mut found, &mut reader, &framing, &options).unwrap();
+            at_once(settle(&mut found, &mut reader, &framing, &options)).unwrap();
             let (want, got) = (pieces_of(&every, &framing, &options), pieces_of(&found, &framing, &options));
             assert!(want.len() > 100, "{} pieces", want.len());
             assert_eq!(got, want);

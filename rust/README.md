@@ -29,13 +29,14 @@ CFLAGS=-DFZ_HIDE_INTERNAL_JPEG cargo install --git https://github.com/mkpoli/gly
 
 | Feature | Meaning |
 | --- | --- |
+| `native` (default) | the command line: threads, image files and the models through ONNX Runtime. Without it the cutting code is left, which also builds for [a browser](web/README.md) |
 | `pdf` (default) | read PDFs with MuPDF. MuPDF is AGPL-3.0: see [Licences](#licences) |
 | `cuda` | run the models on an NVIDIA GPU with `--device auto` or `cuda` |
 
 The `cuda` build needs CUDA 13 and cuDNN 9 on the library path. Each model is tried on the GPU
 when it is loaded; if that fails, the command says why and uses the CPU. A failure later in a run stops it.
 
-`cargo build --release --no-default-features` leaves PDF input out.
+`cargo build --release --no-default-features --features native` leaves PDF input out.
 
 ## Use
 
@@ -195,5 +196,5 @@ with the gate measured again.
 ## Licences
 
 The code is MIT, like the rest of the repository. MuPDF is AGPL-3.0, and the default build links it into the
-program, so a program you pass on with PDF input falls under the AGPL. Build with `--no-default-features` to
-leave it out. The Python package reads PDFs with PyMuPDF, which carries the same licence.
+program, so a program you pass on with PDF input falls under the AGPL. Build with
+`--no-default-features --features native` to leave it out. The Python package reads PDFs with PyMuPDF, which carries the same licence.

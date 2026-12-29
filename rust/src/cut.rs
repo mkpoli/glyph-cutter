@@ -779,7 +779,7 @@ fn place_of(rect: &Rect) -> Place {
 }
 
 /// Marks the candidate the classifier reads by itself when it reads every one of a page.
-fn mark_alone(works: &mut [&mut Work], classifier: &dyn Classify) {
+fn mark_alone(works: &mut [&mut Work], classifier: &impl Classify) {
     let count = works.iter().map(|work| work.spans.len()).sum();
     let last = works.iter_mut().rev().find_map(|work| work.spans.last_mut());
     if let Some(last) = last.filter(|_| classifier.last_is_alone(count)) {
@@ -792,15 +792,15 @@ fn mark_alone(works: &mut [&mut Work], classifier: &dyn Classify) {
 /// The classifier takes most of a page's time, and most candidates lose to their rivals whatever it makes
 /// of them. So a candidate starts with the verdict that favours it most. When the best choice holds only
 /// candidates that were read, no reading of the others could change it.
-pub struct Reader<'a> {
+pub struct Reader<'a, C> {
     image: &'a Rgb,
-    classifier: &'a mut dyn Classify,
+    classifier: &'a mut C,
     framing: &'a Logistic,
     verdicts: HashMap<Place, Verdict>,
 }
 
-impl<'a> Reader<'a> {
-    pub fn new(image: &'a Rgb, classifier: &'a mut dyn Classify, framing: &'a Logistic) -> Self {
+impl<'a, C: Classify> Reader<'a, C> {
+    pub fn new(image: &'a Rgb, classifier: &'a mut C, framing: &'a Logistic) -> Self {
         Self { image, classifier, framing, verdicts: HashMap::new() }
     }
 
@@ -817,7 +817,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Has the classifier read the candidates `wanted` of each line.
-    pub fn read(&mut self, wanted: &mut [(&mut Work, Vec<usize>)]) -> Result<()> {
+    pub async fn read(&mut self, wanted: &mut [(&mut Work<'_>, Vec<usize>)]) -> Result<()> {
         let mut places = Vec::new();
         let mut crops = Vec::new();
         let mut asked = HashSet::new();
@@ -831,13 +831,14 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        let rows = self.classifier.probabilities(&crops)?;
+        let rows = self.classifier.probabilities(&crops).await?;
         self.verdicts.extend(places.into_iter().zip(rows.iter().map(|row| Verdict::of(row))));
         for (work, spans) in wanted {
             for &index in spans.iter() {
                 let rect = work.rect(index);
                 let verdict = if work.spans[index].alone {
-                    Verdict::of(&self.classifier.probabilities_alone(&crop_of(self.image, &rect))?)
+                    let crop = crop_of(self.image, &rect);
+                    Verdict::of(&self.classifier.probabilities_alone(&crop).await?)
                 } else {
                     self.verdicts[&place_of(&rect)]
                 };
@@ -851,10 +852,10 @@ impl<'a> Reader<'a> {
 }
 
 /// Has the classifier read every candidate box, and describes it for the logistic models.
-pub fn read(
-    works: &mut [&mut Work],
+pub async fn read(
+    works: &mut [&mut Work<'_>],
     image: &Rgb,
-    classifier: &mut dyn Classify,
+    classifier: &mut impl Classify,
     framing: Option<&Logistic>,
 ) -> Result<()> {
     mark_alone(works, classifier);
@@ -878,9 +879,9 @@ pub fn read(
             }));
         }
     }
-    let mut rows = classifier.probabilities(&crops)?;
+    let mut rows = classifier.probabilities(&crops).await?;
     if let Some(crop) = alone {
-        rows.push(classifier.probabilities_alone(&crop)?);
+        rows.push(classifier.probabilities_alone(&crop).await?);
     }
     let mut places = places.into_iter();
     let index: HashMap<&str, usize> =
@@ -1008,12 +1009,12 @@ impl Cutter {
     }
 
     /// Every line of a page cut into its tokens' placements, in the lines' order.
-    pub fn cut(
+    pub async fn cut(
         &self,
         lines: &[Line],
         detections: &[Detection],
         image: &Rgb,
-        classifier: &mut dyn Classify,
+        classifier: &mut impl Classify,
     ) -> Result<Vec<Vec<Placement>>> {
         let ink = PageInk::new(ink_map(image));
         let (height, width) = page_sizes(detections);
@@ -1027,7 +1028,7 @@ impl Cutter {
                 Work::new(tokens_of(&line.text), cells, frame, sizes)
             })
             .collect();
-        read(&mut works.iter_mut().collect::<Vec<_>>(), image, classifier, self.framing.as_ref())?;
+        read(&mut works.iter_mut().collect::<Vec<_>>(), image, classifier, self.framing.as_ref()).await?;
         Ok(works
             .iter_mut()
             .map(|work| {
@@ -1207,7 +1208,7 @@ mod tests {
             &self.0
         }
 
-        fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
+        async fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
             Ok(vec![self.1.clone(); crops.len()])
         }
     }
@@ -1228,7 +1229,7 @@ mod tests {
         };
         let mut classifier = Fixed(vec!["一".into(), "other".into()], vec![0.5, 0.5]);
         let cutter = Cutter { framing: None, gate: None };
-        let placed = cutter.cut(&[line], &detections, &page, &mut classifier).unwrap();
+        let placed = crate::pool::at_once(cutter.cut(&[line], &detections, &page, &mut classifier)).unwrap();
         let boxes: Vec<_> = placed[0].iter().map(|p| p.placed.unwrap()).collect();
         assert_eq!(boxes, detections.map(|found| (found.rect, Kind::Box)));
         assert_eq!(placed[0][0].cost, -0.5f64.ln());

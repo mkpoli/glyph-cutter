@@ -59,6 +59,14 @@ impl Rect {
     }
 }
 
+/// What a model gives back: a float32 tensor.
+#[derive(Clone, Debug)]
+pub struct Tensor {
+    pub name: String,
+    pub shape: Vec<usize>,
+    pub data: Vec<f32>,
+}
+
 /// One detected character box and the detector's score for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Detection {
