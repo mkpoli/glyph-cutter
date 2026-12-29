@@ -21,6 +21,10 @@ const SCORE: f32 = 0.02;
 const NMS: f32 = 0.2;
 /// Crops the classifier reads at once.
 const BATCH: usize = 32;
+/// The longest side of a crop.
+const LONGEST: usize = 16384;
+/// The longest side the classifier takes.
+const LONGEST_INPUT: usize = 1024;
 
 fn failure(error: impl std::fmt::Display) -> JsValue {
     js_sys::Error::new(&format!("{error:#}")).into()
@@ -93,11 +97,11 @@ impl Classify for Classifier {
             let logits = outputs.iter().find(|output| output.name.contains("logit"));
             let read =
                 probs.or(logits).or(outputs.first()).map(|output| &output.data[..]).unwrap_or_default();
-            let width = read.len() / BATCH;
-            if width != self.classes.len() {
-                let expected = self.classes.len();
+            let width = self.classes.len();
+            if Some(read.len()) != width.checked_mul(BATCH) {
                 return Err(glyph_cutter::Error::msg(format!(
-                    "the classifier gave {width} of {expected} classes"
+                    "the classifier gave {} values for {BATCH} crops of {width} classes",
+                    read.len()
                 )));
             }
             rows.extend(read.chunks_exact(width).take(chunk.len()).map(|row| match probs {
@@ -146,7 +150,7 @@ impl Page {
         size: usize,
         rtl: bool,
     ) -> Result<String, JsValue> {
-        if classes == 0 || size == 0 {
+        if classes == 0 || !(1..=LONGEST_INPUT).contains(&size) {
             return Err(failure("the classifier needs classes and a crop size"));
         }
         let model = serde_json::from_str(&frame).map_err(failure)?;
@@ -198,6 +202,12 @@ impl Page {
         size: usize,
         paper: &[u8],
     ) -> Result<Crop, JsValue> {
+        let side = w.max(h) * (1.0 + 2.0 * padding);
+        let far = [x, y].iter().any(|at| !at.is_finite() || at.abs() > 1e6);
+        let fits = w > 0.0 && h > 0.0 && padding >= 0.0 && side <= LONGEST as f64;
+        if far || !fits || size > LONGEST {
+            return Err(failure("the box cannot be cut"));
+        }
         let paper = paper.try_into().map_err(failure)?;
         let (image, square) = crop_square(&self.0, &Rect::new(x, y, w, h), padding, size, paper);
         let rgba = image.data.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();

@@ -340,6 +340,9 @@ fn slide(bins: &mut [u16; 16], come: &[u16; 16], gone: &[u16; 16]) {
 /// core takes a band of rows.
 pub fn median_blur(image: &Gray, size: usize) -> Gray {
     let mut out = Gray::new(image.width, image.height, [0]);
+    if out.data.is_empty() {
+        return out;
+    }
     let cores = crate::pool::cores();
     // A band starts by counting `size` rows, so thin bands are not worth a thread.
     let rows = image.height.div_ceil(cores).max(2 * size);
