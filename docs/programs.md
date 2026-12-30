@@ -66,4 +66,5 @@ The programs read PDFs with MuPDF, which is AGPL-3.0, so each program as a whole
 
 The source is this repository at the version's tag, together with the libraries at the versions in
 `rust/Cargo.lock`. Cargo fetches them from crates.io; MuPDF's own source is inside the crate
-[`mupdf-sys`](https://crates.io/crates/mupdf-sys).
+[`mupdf-sys`](https://crates.io/crates/mupdf-sys). The `ort-sys` crate downloads the native
+[ONNX Runtime 1.31.0](https://github.com/microsoft/onnxruntime/tree/v1.31.0) library separately.
