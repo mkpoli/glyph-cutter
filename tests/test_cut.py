@@ -147,3 +147,13 @@ def test_rtl_tracks_staggered_and_overlapping_columns():
     ]:
         expected = [Piece(Box(x, y, 20, 20), "box", 0.9) for x, y in right + left]
         assert segment.ordered(expected[::-1]) == expected
+
+
+def test_rtl_orders_leaning_columns_of_unequal_length():
+    for dx, n, m in [(7, 3, 12), (8, 2, 10), (10, 6, 6)]:
+        expected = [
+            Piece(Box(x + dx * i, 20 * i, 20, 20), "box", 0.9)
+            for x, count in [(27, n), (0, m)]
+            for i in range(count)
+        ]
+        assert segment.ordered(expected[::-1]) == expected

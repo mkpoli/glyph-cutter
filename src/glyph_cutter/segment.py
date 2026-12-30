@@ -404,33 +404,39 @@ def _read_column(column: list[Piece], size: float, breadth: float) -> list[Piece
     # A single leaning column can span several widths. Look for repeated sideways
     # jumps, limiting the influence of tall characters on horizontal distances.
     scale = min(size, 1.25 * breadth)
-    jumps = sum(abs(_centre(a.box) - _centre(b.box)) > 0.75 * scale for a, b in pairwise(by_y))
-    if jumps < 2:
+    steps = [_centre(a.box) - _centre(b.box) for a, b in pairwise(by_y)]
+    if max(steps) < 0.75 * scale or min(steps) > -0.75 * scale:
         return by_y
 
     tracks: list[list[Piece]] = []
-    centres: list[float] = []
+    reach = 0.6 * scale
     for piece in by_y:
-        x = _centre(piece.box)
+        box = piece.box
         best = None
         cost = math.inf
-        for i, centre in enumerate(centres):
-            distance = abs(x - centre)
-            if distance > 0.6 * scale:
+        for track in tracks:
+            last = track[-1].box
+            distance = abs(_centre(box) - _centre(last))
+            if distance > reach or box.y - last.y < 0.25 * min(box.h, last.h):
                 continue
-            # Favour the continuing column when a short neighbouring note ends.
-            if piece.box.y - tracks[i][-1].box.y > 2 * size:
-                distance += 0.4 * scale
+            # Prefer a continuing column over a closer one that has ended.
+            if box.y - last.y2 > size:
+                distance += reach
             if distance < cost:
-                best, cost = i, distance
+                best, cost = track, distance
         if best is None:
             tracks.append([piece])
-            centres.append(x)
         else:
-            tracks[best].append(piece)
-            centres[best] = 0.75 * x + 0.25 * centres[best]
+            best.append(piece)
 
     if sum(len(track) > 1 for track in tracks) < 2:
         return by_y
-    tracks.sort(key=lambda track: -statistics.median(_centre(piece.box) for piece in track))
+    # Compare unequal-length columns at a common height on a tilted page.
+    slopes = []
+    for track in tracks:
+        first, last = track[0].box, track[-1].box
+        if len(track) >= 3 and last.y > first.y:
+            slopes.append((_centre(last) - _centre(first)) / (last.y - first.y))
+    slope = statistics.median(slopes) if slopes else 0.0
+    tracks.sort(key=lambda track: -statistics.median(_centre(p.box) - slope * p.box.y for p in track))
     return [piece for track in tracks for piece in track]

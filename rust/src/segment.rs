@@ -440,35 +440,62 @@ fn read_column(column: &mut [Piece], size: f64, breadth: f64) {
     }
     // Repeated sideways jumps distinguish parallel columns from a single leaning one.
     let scale = size.min(1.25 * breadth);
-    let jumps = column.windows(2).filter(|pair| (x(&pair[0]) - x(&pair[1])).abs() > 0.75 * scale);
-    if jumps.take(2).count() < 2 {
+    let mut steps = column.windows(2).map(|pair| x(&pair[0]) - x(&pair[1]));
+    if !steps.clone().any(|dx| dx >= 0.75 * scale) || !steps.any(|dx| dx <= -0.75 * scale) {
         return;
     }
 
-    let mut tracks: Vec<(f64, Vec<usize>)> = Vec::new();
+    let mut tracks: Vec<Vec<usize>> = Vec::new();
+    let reach = 0.6 * scale;
     for (i, piece) in column.iter().enumerate() {
-        let near = tracks.iter_mut().filter(|(centre, _)| (x(piece) - *centre).abs() <= 0.6 * scale);
-        let best = min_by_key(near, |(centre, indices)| {
-            // Favour the continuing column when a short neighbouring note ends.
-            let gap = piece.rect.y - column[indices[indices.len() - 1]].rect.y;
-            (x(piece) - *centre).abs() + if gap > 2.0 * size { 0.4 * scale } else { 0.0 }
-        });
-        if let Some((centre, indices)) = best {
-            indices.push(i);
-            *centre = 0.75 * x(piece) + 0.25 * *centre;
+        let mut best = None;
+        let mut cost = f64::INFINITY;
+        for track in &mut tracks {
+            let last = &column[track[track.len() - 1]];
+            let mut distance = (x(piece) - x(last)).abs();
+            if distance > reach || piece.rect.y - last.rect.y < 0.25 * piece.rect.h.min(last.rect.h) {
+                continue;
+            }
+            // Prefer a continuing column over a closer one that has ended.
+            if piece.rect.y - last.rect.y2() > size {
+                distance += reach;
+            }
+            if distance < cost {
+                best = Some(track);
+                cost = distance;
+            }
+        }
+        if let Some(track) = best {
+            track.push(i);
         } else {
-            tracks.push((x(piece), vec![i]));
+            tracks.push(vec![i]);
         }
     }
-    if tracks.iter().filter(|(_, indices)| indices.len() > 1).count() < 2 {
+    if tracks.iter().filter(|t| t.len() > 1).count() < 2 {
         return;
     }
-    for (centre, indices) in &mut tracks {
-        *centre = median(&indices.iter().map(|&i| x(&column[i])).collect::<Vec<_>>());
+    // Compare unequal-length columns at a common height on a tilted page.
+    let mut slopes = Vec::new();
+    for track in &tracks {
+        let first = &column[track[0]];
+        let last = &column[track[track.len() - 1]];
+        let dy = last.rect.y - first.rect.y;
+        if track.len() >= 3 && dy > 0.0 {
+            slopes.push((x(last) - x(first)) / dy);
+        }
     }
-    tracks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let slope = if slopes.is_empty() { 0.0 } else { median(&slopes) };
+    let mut positioned: Vec<_> = tracks
+        .into_iter()
+        .map(|track| {
+            let centres: Vec<_> = track.iter().map(|&i| x(&column[i]) - slope * column[i].rect.y).collect();
+            (median(&centres), track)
+        })
+        .collect();
+    positioned.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Permute in place without copying detection lists.
     let mut destination = vec![0; column.len()];
-    for (to, from) in tracks.into_iter().flat_map(|(_, indices)| indices).enumerate() {
+    for (to, from) in positioned.into_iter().flat_map(|(_, track)| track).enumerate() {
         destination[from] = to;
     }
     for i in 0..column.len() {
@@ -531,6 +558,15 @@ mod tests {
             (leaning(27.0), leaning(0.0)),
         ] {
             let expected = [right, left].concat();
+            assert_eq!(ordered(expected.iter().rev().cloned().collect(), Reading::Rtl), expected);
+        }
+    }
+
+    #[test]
+    fn rtl_orders_leaning_columns_of_unequal_length() {
+        for (dx, n, m) in [(7.0, 3, 12), (8.0, 2, 10), (10.0, 6, 6)] {
+            let column = |x: f64, count| (0..count).map(move |i| piece(x + dx * i as f64, 20.0 * i as f64));
+            let expected: Vec<_> = column(27.0, n).chain(column(0.0, m)).collect();
             assert_eq!(ordered(expected.iter().rev().cloned().collect(), Reading::Rtl), expected);
         }
     }
