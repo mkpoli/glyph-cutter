@@ -3,10 +3,12 @@
 //! JavaScript decodes the page and runs the two models; this finds the page's layout, prepares what the
 //! models read and decides the boxes, with the code the command line uses.
 
+use glyph_cutter::bounds::snap_boxes;
 use glyph_cutter::classify::{Classify, normalise, softmax};
-use glyph_cutter::crop::{crop_square, paper_colour};
+use glyph_cutter::crop::{crop_square_with_clip, paper_colour};
 use glyph_cutter::cut::Logistic;
 use glyph_cutter::detect::{FindBoxes, page_boxes, tile_array, tile_boxes, tiles_of};
+use glyph_cutter::ink::ink_map;
 use glyph_cutter::layout::{self, Profile};
 use glyph_cutter::raster::Rgb;
 use glyph_cutter::schema::{Detection, Rect, Tensor};
@@ -170,9 +172,19 @@ impl Page {
         )
         .await
         .map_err(failure)?;
+        let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
+        let rects = if rects.is_empty() { rects } else { snap_boxes(&ink_map(&self.0), &rects) };
         let boxes: Vec<_> = pieces
             .iter()
-            .map(|piece| json!({"box": piece.rect.rounded(), "probability": piece.probability, "kind": piece.kind.name()}))
+            .zip(rects)
+            .map(|(piece, rect)| {
+                json!({
+                    "box": rect.rounded(),
+                    "probability": piece.probability,
+                    "kind": piece.kind.name(),
+                    "snapped": rect != piece.rect,
+                })
+            })
             .collect();
         let areas: Vec<_> = found.inner_areas.iter().map(Rect::rounded).collect();
         Ok(json!({"boxes": boxes, "page_box": found.page_box.rounded(), "inner_areas": areas}).to_string())
@@ -191,6 +203,8 @@ impl Page {
     }
 
     /// The square crop about a box, as a canvas's pixels, resized to `size` unless that is zero.
+    ///
+    /// Pass `true` for `clip` to fill the padding outside the box with paper.
     #[allow(clippy::too_many_arguments)]
     pub fn crop(
         &self,
@@ -201,6 +215,7 @@ impl Page {
         padding: f64,
         size: usize,
         paper: &[u8],
+        clip: Option<bool>,
     ) -> Result<Crop, JsValue> {
         let side = w.max(h) * (1.0 + 2.0 * padding);
         let far = [x, y].iter().any(|at| !at.is_finite() || at.abs() > 1e6);
@@ -209,7 +224,14 @@ impl Page {
             return Err(failure("the box cannot be cut"));
         }
         let paper = paper.try_into().map_err(failure)?;
-        let (image, square) = crop_square(&self.0, &Rect::new(x, y, w, h), padding, size, paper);
+        let (image, square) = crop_square_with_clip(
+            &self.0,
+            &Rect::new(x, y, w, h),
+            padding,
+            size,
+            paper,
+            clip.unwrap_or(false),
+        );
         let rgba = image.data.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
         Ok(Crop { rgba, width: image.width, x: square.x as f64, y: square.y as f64, side: square.side })
     }

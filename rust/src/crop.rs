@@ -51,11 +51,37 @@ pub struct Square {
 /// A square crop about `rect`, filled with paper where the square reaches past the page, and resized
 /// to `size` unless that is zero.
 pub fn crop_square(image: &Rgb, rect: &Rect, padding: f64, size: usize, paper: [u8; 3]) -> (Rgb, Square) {
+    crop_square_with_clip(image, rect, padding, size, paper, false)
+}
+
+/// A square crop with optional paper filling everywhere outside the character rectangle.
+pub fn crop_square_with_clip(
+    image: &Rgb,
+    rect: &Rect,
+    padding: f64,
+    size: usize,
+    paper: [u8; 3],
+    clip: bool,
+) -> (Rgb, Square) {
     let square = square_box(rect, image.width, image.height, padding);
     let (x, y) = (square.x.floor() as i64, square.y.floor() as i64);
     let side = (square.w.ceil() as usize).max(1);
     let mut canvas = Rgb::new(side, side, paper);
-    canvas.paste_from(image, x, y);
+    if clip {
+        let left = x.max(0).max(rect.x.floor() as i64);
+        let top = y.max(0).max(rect.y.floor() as i64);
+        let right = (x + side as i64).min(image.width as i64).min(rect.x2().ceil() as i64);
+        let bottom = (y + side as i64).min(image.height as i64).min(rect.y2().ceil() as i64);
+        if left < right {
+            for row in top..bottom {
+                let source = &image.row(row as usize)[left as usize * 3..right as usize * 3];
+                let at = (left - x) as usize * 3;
+                canvas.row_mut((row - y) as usize)[at..at + source.len()].copy_from_slice(source);
+            }
+        }
+    } else {
+        canvas.paste_from(image, x, y);
+    }
     if size > 0 && side != size {
         canvas = canvas.resize(size, size, Filter::Lanczos);
     }
@@ -119,6 +145,25 @@ mod tests {
         assert_eq!(square, Square { x: -20, y: 0, side: 60 });
         assert_eq!(cut.pixel(0, 0), [250, 240, 230]);
         assert_eq!(cut.pixel(30, 30), [10, 20, 30]);
+    }
+
+    #[test]
+    fn padding_a_clipped_box_keeps_adjacent_ink_out_of_the_square() {
+        let paper = [250, 240, 230];
+        let page = Rgb::new(40, 40, [0, 0, 0]);
+        let rect = Rect::new(10.0, 15.0, 20.0, 10.0);
+        let (cut, square) = crop_square_with_clip(&page, &rect, 0.1, 0, paper, true);
+        assert_eq!(square, Square { x: 8, y: 8, side: 24 });
+        for row in 0..24 {
+            for col in 0..24 {
+                let expected =
+                    if (2..22).contains(&col) && (7..17).contains(&row) { [0, 0, 0] } else { paper };
+                assert_eq!(cut.pixel(col, row), expected);
+            }
+        }
+        let (ordinary, same_square) = crop_square(&page, &rect, 0.1, 0, paper);
+        assert_eq!(same_square, square);
+        assert_eq!(ordinary.pixel(0, 0), [0, 0, 0]);
     }
 
     #[test]

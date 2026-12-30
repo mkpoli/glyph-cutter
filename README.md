@@ -151,7 +151,9 @@ crops/book/
  "index":1,"box":[512,240,356,364],"probability":0.94,"kind":"box","detections":[17]}
 ```
 
-`box` is the detected character, `[x, y, w, h]`; `crop` is the square actually cut, `[x, y, side]`.
+In page mode, `box` gives the character bounds after trimming blank edges, in `[x, y, w, h]` pixels.
+Overlapping vertical neighbours can separate at a blank row if the retained boxes still cover the detected ink.
+The padded square saved to disk is `crop`, in `[x, y, side]` pixels. Changed boxes use paper colour for padding to keep neighbouring ink out.
 `run.json` records the options, model checksums and crop count of the run. Typeset rows omit
 `probability`, `kind` and `detections`, and `run.json` records `models` as `null`.
 
