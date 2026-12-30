@@ -243,7 +243,7 @@ def cut_book(
                     typer.echo(f"{page.source.name} p{page.number}: no characters found", err=True)
                     skipped += 1
                     continue
-                snapped = snap_boxes(ink_map(image), [piece.box for piece in pieces])
+                snapped = snap_boxes(ink_map(image, include_faint=True), [piece.box for piece in pieces])
                 for index, (piece, box) in enumerate(zip(pieces, snapped, strict=True), start=1):
                     crop_count += _write_piece(
                         manifest,
@@ -412,7 +412,7 @@ def _write_piece(
     out: Path,
 ) -> int:
     square_image, square = crop.crop_square(
-        image, box, padding=padding, size=size, paper=paper, clip=box != piece.box
+        image, box, padding=padding, size=size, paper=paper, original=piece.box
     )
     path = page_dir / f"{index:04d}.{crop.extension(format)}"
     crop.save_crop(square_image, path, format=format, quality=quality)

@@ -43,7 +43,7 @@ def crop_square(
     padding: float = 0.08,
     size: int = 384,
     paper: tuple[int, int, int] | None = None,
-    clip: bool = False,
+    original: Box | None = None,
 ) -> tuple[Image.Image, Box]:
     """A square crop about `box`, filled with paper where the square reaches past the page."""
     square = square_box(box, image.width, image.height, padding)
@@ -55,10 +55,12 @@ def crop_square(
     src_left, src_top = max(0, left), max(0, top)
     src_right = min(image.width, left + side)
     src_bottom = min(image.height, top + side)
-    if clip:
-        # Paper padding must not bring a separated neighbour back into the square.
-        src_left, src_top = max(src_left, math.floor(box.x)), max(src_top, math.floor(box.y))
-        src_right, src_bottom = min(src_right, math.ceil(box.x2)), min(src_bottom, math.ceil(box.y2))
+    if original is not None and original != box:
+        # Keep the faint fringe inside the detection, never padding from a neighbour.
+        src_left = max(src_left, math.floor(box.x) - 1, math.floor(original.x))
+        src_top = max(src_top, math.floor(box.y) - 1, math.floor(original.y))
+        src_right = min(src_right, math.ceil(box.x2) + 1, math.ceil(original.x2))
+        src_bottom = min(src_bottom, math.ceil(box.y2) + 1, math.ceil(original.y2))
     if src_right > src_left and src_bottom > src_top:
         canvas.paste(
             source.crop((src_left, src_top, src_right, src_bottom)),

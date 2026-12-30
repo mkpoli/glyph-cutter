@@ -4,7 +4,11 @@ use crate::ink::Frame;
 use crate::raster::Gray;
 use crate::schema::Rect;
 
-/// Sweep down the page, retaining overlapping boxes in the same column.
+fn side_by_side(a: &Rect, b: &Rect) -> bool {
+    (a.centre().0 - b.centre().0).abs() >= 0.35 * a.w.max(b.w)
+}
+
+/// Sweep down the page, retaining overlaps along either axis.
 fn neighbours(boxes: &[Rect]) -> Vec<Vec<usize>> {
     let mut near = vec![Vec::new(); boxes.len()];
     let mut active: Vec<usize> = Vec::new();
@@ -15,11 +19,17 @@ fn neighbours(boxes: &[Rect]) -> Vec<Vec<usize>> {
         active.retain(|&j| boxes[j].y2() > rect.y);
         for &j in &active {
             let other = &boxes[j];
-            if rect.x2().min(other.x2()) - rect.x.max(other.x) < 0.7 * rect.w.min(other.w) {
+            let dx = rect.x2().min(other.x2()) - rect.x.max(other.x);
+            let dy = rect.y2().min(other.y2()) - rect.y;
+            if dx <= 0.0 {
                 continue;
             }
-            let overlap = rect.y2().min(other.y2()) - rect.y;
-            if overlap < 0.7 * rect.h.min(other.h) {
+            let eligible = if side_by_side(rect, other) {
+                dy >= 0.5 * rect.h.min(other.h)
+            } else {
+                dx >= 0.7 * rect.w.min(other.w) && dy < 0.7 * rect.h.min(other.h)
+            };
+            if eligible {
                 near[i].push(j);
                 near[j].push(i);
             }
@@ -29,17 +39,52 @@ fn neighbours(boxes: &[Rect]) -> Vec<Vec<usize>> {
     near
 }
 
-fn continues(row: &[u8], adjacent: &[u8]) -> bool {
-    let inked = |(&a, &b): (&u8, &u8)| a != 0 && b != 0;
-    row.iter().zip(adjacent).any(inked)
-        || row.iter().skip(1).zip(adjacent).any(inked)
-        || row.iter().zip(adjacent.iter().skip(1)).any(inked)
+fn continues(row: impl Iterator<Item = u8> + Clone, adjacent: impl Iterator<Item = u8> + Clone) -> bool {
+    let inked = |(a, b): (u8, u8)| a != 0 && b != 0;
+    row.clone().zip(adjacent.clone()).any(inked)
+        || row.clone().skip(1).zip(adjacent.clone()).any(inked)
+        || row.zip(adjacent.skip(1)).any(inked)
 }
 
-/// Trim blank edges and separate overlapping vertical neighbours at clear rows.
+/// Stop at the first paper column after the neighbouring run of ink.
+fn side_gap(columns: impl ExactSizeIterator<Item = u8>, overlap: f64) -> i64 {
+    let limit = (overlap.ceil() as usize).min(columns.len() / 3 + 1);
+    let mut inked = false;
+    for (i, column) in columns.take(limit).enumerate() {
+        if inked && column == 0 {
+            return i as i64;
+        }
+        inked = column != 0;
+    }
+    0
+}
+
+/// Every separate run of side ink must continue outside the candidate.
+fn crossing_runs(ink: &Gray, rows: std::ops::Range<i64>, edge: i64, outside: i64, gap: i64) -> bool {
+    if gap == 0 {
+        return false;
+    }
+    let strip = if edge > outside { edge..edge + gap } else { edge + 1 - gap..edge + 1 };
+    let mut start = None;
+    for y in rows.start..=rows.end {
+        if y < rows.end
+            && ink.row(y as usize)[strip.start as usize..strip.end as usize].iter().any(|&v| v != 0)
+        {
+            start.get_or_insert(y);
+        } else if let Some(a) = start.take() {
+            let column = |x: i64| (a..y).map(move |r| ink.row(r as usize)[x as usize]);
+            if !continues(column(edge), column(outside)) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Separate overlaps at clear gaps, keeping every detected stroke covered.
 ///
-/// Keep a one-pixel halo. Only discard edge ink if it continues out of the box
-/// into a neighbouring detection and a full row of paper separates it.
+/// Resolve side notes first. Their ink can obscure the paper between rows
+/// of the main column. An uncertain split stays with the original candidate.
 pub fn snap_boxes(ink: &Gray, boxes: &[Rect]) -> Vec<Rect> {
     let frame = Frame { vertical: true, ink };
     let mut result = boxes.to_vec();
@@ -53,20 +98,51 @@ pub fn snap_boxes(ink: &Gray, boxes: &[Rect]) -> Vec<Rect> {
         if w.min(h) < 6 || x < 0 || y < 0 || x > ink.width as i64 - w || y > ink.height as i64 - h {
             continue;
         }
-        let patch = frame.patch((y, y + h), (x, x + w));
+        let columns = frame.patch((y, y + h), (x, x + w)).column_any();
+        let (mut left, mut right) = (0, w);
+        for &j in near {
+            let other = &boxes[j];
+            if !side_by_side(rect, other) {
+                continue;
+            }
+            let shared = y.max(other.y.ceil() as i64)..(y + h).min(other.y2() as i64);
+            let column = |col: i64| shared.clone().map(move |row| ink.row(row as usize)[col as usize]);
+            if other.x < x as f64 && x > 0 && continues(column(x), column(x - 1)) {
+                let gap = side_gap(columns.iter().copied(), other.x2() - x as f64);
+                if crossing_runs(ink, y..y + h, x, x - 1, gap) {
+                    left = left.max(gap);
+                }
+            }
+            if other.x2() > (x + w) as f64
+                && x + w < ink.width as i64
+                && continues(column(x + w - 1), column(x + w))
+            {
+                let gap = side_gap(columns.iter().rev().copied(), (x + w) as f64 - other.x);
+                if crossing_runs(ink, y..y + h, x + w - 1, x + w, gap) {
+                    right = right.min(w - gap);
+                }
+            }
+        }
+        let patch = frame.patch((y, y + h), (x + left, x + right));
         let rows: Vec<bool> = patch.lines().map(|row| row.iter().any(|&pixel| pixel > 0)).collect();
         let (mut top, mut bottom) = (0, h);
         for &j in near {
             let other = &boxes[j];
+            if side_by_side(rect, other) {
+                continue;
+            }
             let middle = (rect.y.max(other.y) + rect.y2().min(other.y2())) / 2.0 - y as f64;
-            let start = x.max(other.x.ceil() as i64);
-            let end = (x + w).min(other.x2() as i64);
+            let start = (x + left).max(other.x.ceil() as i64);
+            let end = (x + right).min(other.x2() as i64);
             if start >= end {
                 continue;
             }
             let span = start as usize..end as usize;
             let crosses = |row: i64, adjacent: i64| {
-                continues(&ink.row(row as usize)[span.clone()], &ink.row(adjacent as usize)[span.clone()])
+                continues(
+                    ink.row(row as usize)[span.clone()].iter().copied(),
+                    ink.row(adjacent as usize)[span.clone()].iter().copied(),
+                )
             };
             if middle < h as f64 / 2.0
                 && y > 0
@@ -84,14 +160,13 @@ pub fn snap_boxes(ink: &Gray, boxes: &[Rect]) -> Vec<Rect> {
                 bottom = bottom.min(row + 1);
             }
         }
-        let Some(((first, last), (left, right))) = frame.tight((y + top, y + bottom), (x, x + w)) else {
+        let Some(((first, last), (left, right))) = frame.tight((y + top, y + bottom), (x + left, x + right))
+        else {
             continue;
         };
-        let left = x.max(left - 1);
-        let right = (x + w).min(right + 1);
-        let first = (y + top).max(first - 1);
-        let last = (y + bottom).min(last + 1);
-        if ((right - left) * (last - first)) as f64 >= 0.2 * w as f64 * h as f64 {
+        if (right - left).min(last - first) >= 2
+            && ((right - left) * (last - first)) as f64 >= 0.15 * w as f64 * h as f64
+        {
             result[i] = frame.rect((first, last), (left, right));
         }
     }
@@ -114,8 +189,18 @@ pub fn snap_boxes(ink: &Gray, boxes: &[Rect]) -> Vec<Rect> {
                 missed.row_mut(row)[left..right].fill(0);
             }
         }
-        if missed.data.iter().any(|&pixel| pixel > 0) {
-            keep[i] = boxes[i];
+        let missed_frame = Frame { vertical: true, ink: &missed };
+        if let Some(((first, last), (left, right))) = missed_frame.tight((0, h), (0, w)) {
+            // Reject only the unsafe edges. Reverting every edge also restores
+            // paper and unrelated neighbouring characters on the other sides.
+            let [u, v, a, b] = result[i].rounded();
+            let ((ink_top, ink_bottom), (ink_left, ink_right)) =
+                frame.tight((y, y + h), (x, x + w)).expect("the missed patch holds ink");
+            let left = if x + left < u { ink_left } else { u };
+            let right = if x + right > u + a { ink_right } else { u + a };
+            let top = if y + first < v { ink_top } else { v };
+            let bottom = if y + last > v + b { ink_bottom } else { v + b };
+            keep[i] = frame.rect((top, bottom), (left, right));
         }
     }
     keep
@@ -133,11 +218,11 @@ mod tests {
     }
 
     #[test]
-    fn trims_blank_edges_with_a_one_pixel_halo() {
+    fn trims_to_exact_ink_bounds() {
         let mut ink = Gray::new(50, 50, [0]);
         fill(&mut ink, Rect::new(13.0, 14.0, 12.0, 10.0));
         let original = Rect::new(10.0, 10.0, 20.0, 20.0);
-        assert_eq!(snap_boxes(&ink, &[original]), vec![Rect::new(12.0, 13.0, 14.0, 12.0)]);
+        assert_eq!(snap_boxes(&ink, &[original]), vec![Rect::new(13.0, 14.0, 12.0, 10.0)]);
     }
 
     #[test]
@@ -149,7 +234,7 @@ mod tests {
         let lower = Rect::new(10.0, 25.0, 20.0, 24.0);
         assert_eq!(
             snap_boxes(&ink, &[lower, upper]),
-            vec![Rect::new(11.0, 29.0, 18.0, 20.0), Rect::new(11.0, 8.0, 18.0, 20.0)]
+            vec![Rect::new(12.0, 30.0, 16.0, 18.0), Rect::new(12.0, 9.0, 16.0, 18.0)]
         );
     }
 
@@ -159,7 +244,7 @@ mod tests {
         fill(&mut ink, Rect::new(12.0, 9.0, 16.0, 18.0));
         fill(&mut ink, Rect::new(12.0, 30.0, 16.0, 18.0));
         let lower = Rect::new(10.0, 25.0, 20.0, 24.0);
-        assert_eq!(snap_boxes(&ink, &[lower]), vec![Rect::new(11.0, 25.0, 18.0, 24.0)]);
+        assert_eq!(snap_boxes(&ink, &[lower]), vec![Rect::new(12.0, 25.0, 16.0, 23.0)]);
     }
 
     #[test]
@@ -170,20 +255,23 @@ mod tests {
         fill(&mut ink, Rect::new(12.0, 30.0, 16.0, 18.0));
         let upper = Rect::new(10.0, 8.0, 20.0, 24.0);
         let lower = Rect::new(10.0, 25.0, 20.0, 24.0);
-        assert_eq!(snap_boxes(&ink, &[lower, upper])[0], Rect::new(11.0, 27.0, 18.0, 22.0));
+        assert_eq!(snap_boxes(&ink, &[lower, upper])[0], Rect::new(12.0, 28.0, 16.0, 20.0));
     }
 
     #[test]
     fn preserves_ink_uncovered_by_offset_neighbours() {
         let mut ink = Gray::new(60, 60, [0]);
         fill(&mut ink, Rect::new(12.0, 9.0, 16.0, 18.0));
-        fill(&mut ink, Rect::new(30.0, 24.0, 2.0, 3.0));
+        fill(&mut ink, Rect::new(30.0, 26.0, 2.0, 1.0));
         fill(&mut ink, Rect::new(16.0, 30.0, 16.0, 18.0));
         let upper = Rect::new(10.0, 8.0, 20.0, 24.0);
         let lower = Rect::new(14.0, 25.0, 20.0, 24.0);
-        let snapped = Rect::new(11.0, 8.0, 18.0, 20.0);
-        assert_eq!(snap_boxes(&ink, &[lower, upper]), vec![lower, snapped]);
-        assert_eq!(snap_boxes(&ink, &[upper, lower]), vec![snapped, lower]);
+        // The missed stroke is at y=26; restoring the top edge must retain
+        // the whole ink run from y=25, while retaining the safe side trims.
+        let snapped_upper = Rect::new(12.0, 9.0, 16.0, 18.0);
+        let snapped_lower = Rect::new(16.0, 25.0, 16.0, 23.0);
+        assert_eq!(snap_boxes(&ink, &[lower, upper]), vec![snapped_lower, snapped_upper]);
+        assert_eq!(snap_boxes(&ink, &[upper, lower]), vec![snapped_upper, snapped_lower]);
     }
 
     #[test]
@@ -207,7 +295,71 @@ mod tests {
         fill(&mut ink, Rect::new(12.0, 30.0, 16.0, 18.0));
         let upper = Rect::new(10.0, 8.0, 20.0, 24.0);
         let lower = Rect::new(10.0, 25.0, 20.0, 24.0);
-        assert_eq!(snap_boxes(&ink, &[upper, lower])[1], Rect::new(11.0, 29.0, 18.0, 20.0));
+        assert_eq!(snap_boxes(&ink, &[upper, lower])[1], Rect::new(12.0, 30.0, 16.0, 18.0));
+    }
+
+    #[test]
+    fn separates_side_ink_before_searching_for_clear_rows() {
+        let mut ink = Gray::new(60, 60, [0]);
+        fill(&mut ink, Rect::new(12.0, 9.0, 13.0, 18.0));
+        fill(&mut ink, Rect::new(12.0, 30.0, 13.0, 18.0));
+        fill(&mut ink, Rect::new(27.0, 20.0, 9.0, 24.0));
+        let upper = Rect::new(10.0, 8.0, 20.0, 24.0);
+        let lower = Rect::new(10.0, 25.0, 20.0, 24.0);
+        let note = Rect::new(26.0, 20.0, 12.0, 24.0);
+        assert_eq!(
+            snap_boxes(&ink, &[note, lower, upper]),
+            vec![
+                Rect::new(27.0, 20.0, 9.0, 24.0),
+                Rect::new(12.0, 30.0, 13.0, 18.0),
+                Rect::new(12.0, 9.0, 13.0, 18.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn keeps_detached_side_strokes_that_do_not_continue_past_the_edge() {
+        let mut ink = Gray::new(60, 60, [0]);
+        fill(&mut ink, Rect::new(12.0, 13.0, 12.0, 17.0));
+        fill(&mut ink, Rect::new(28.0, 15.0, 2.0, 3.0));
+        fill(&mut ink, Rect::new(32.0, 19.0, 4.0, 10.0));
+        let main = Rect::new(10.0, 10.0, 20.0, 24.0);
+        let note = Rect::new(26.0, 10.0, 12.0, 24.0);
+        assert_eq!(snap_boxes(&ink, &[main, note])[0], Rect::new(12.0, 13.0, 18.0, 17.0));
+    }
+
+    #[test]
+    fn separates_a_narrow_note_even_when_most_of_its_box_overlaps() {
+        let mut ink = Gray::new(60, 60, [0]);
+        fill(&mut ink, Rect::new(8.0, 8.0, 16.0, 14.0));
+        fill(&mut ink, Rect::new(8.0, 25.0, 16.0, 15.0));
+        fill(&mut ink, Rect::new(29.0, 10.0, 2.0, 28.0));
+        let boxes = [
+            Rect::new(5.0, 5.0, 25.0, 22.0),
+            Rect::new(5.0, 19.0, 25.0, 24.0),
+            Rect::new(25.0, 8.0, 6.0, 32.0),
+        ];
+        assert_eq!(
+            snap_boxes(&ink, &boxes),
+            vec![
+                Rect::new(8.0, 8.0, 16.0, 14.0),
+                Rect::new(8.0, 25.0, 16.0, 15.0),
+                Rect::new(29.0, 10.0, 2.0, 28.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_side_gaps_at_the_limit_of_the_search() {
+        let mut ink = Gray::new(40, 40, [0]);
+        fill(&mut ink, Rect::new(10.0, 12.0, 2.0, 10.0));
+        fill(&mut ink, Rect::new(14.0, 12.0, 4.0, 10.0));
+        let main = Rect::new(10.0, 10.0, 6.0, 16.0);
+        let note = Rect::new(13.0, 10.0, 8.0, 16.0);
+        assert_eq!(
+            snap_boxes(&ink, &[main, note]),
+            vec![Rect::new(10.0, 12.0, 2.0, 10.0), Rect::new(14.0, 12.0, 4.0, 10.0)]
+        );
     }
 
     #[test]

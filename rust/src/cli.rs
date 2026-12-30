@@ -16,7 +16,7 @@ use crate::crop::{self, Manifest};
 use crate::cut::Cutter;
 use crate::detect::{Detector, FindBoxes};
 use crate::headwords::{HeadwordDetector, Order};
-use crate::ink::ink_map;
+use crate::ink::crop_ink;
 use crate::json::{dumps, dumps_indented};
 use crate::layout::{self, Profile};
 use crate::num::round_digits;
@@ -404,7 +404,7 @@ impl Writer {
         &mut self,
         page: &Page,
         rects: &[Rect],
-        clip: impl Fn(usize) -> bool + Sync,
+        original: impl Fn(usize) -> Option<Rect> + Sync,
         row: impl Fn(usize, String, crop::Square, usize) -> Value,
     ) -> Result<()> {
         let paper = crop::paper_colour(&page.image);
@@ -416,7 +416,7 @@ impl Writer {
                 self.padding,
                 self.size,
                 paper,
-                clip(at),
+                original(at),
             );
             let file = format!("{folder}/{:04}.{}", at + 1, self.format.extension());
             crop::save_crop(&cut, &self.out.join(&file), self.format, self.quality)?;
@@ -549,7 +549,7 @@ fn cut(args: &CutArgs) -> Result<()> {
                 writer.page(
                     &page,
                     &rects,
-                    |_| false,
+                    |_| None,
                     |at, file, square, side| {
                         let row = common_row("typeset", &page, file, square, side);
                         extended(row, json!({"index": at + 1, "box": rects[at].rounded()}))
@@ -635,11 +635,11 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
         segment::ordered(pieces, mode.reading)
     };
     let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
-    let rects = if rects.is_empty() { rects } else { snap_boxes(&ink_map(image), &rects) };
+    let rects = if rects.is_empty() { rects } else { snap_boxes(&crop_ink(image), &rects) };
     writer.page(
         page,
         &rects,
-        |at| rects[at] != pieces[at].rect,
+        |at| Some(pieces[at].rect),
         |at, file, square, side| {
             let piece = &pieces[at];
             let row = common_row("page", page, file, square, side);
@@ -678,7 +678,7 @@ fn cut_lines(
     writer.page(
         page,
         &rects,
-        |_| false,
+        |_| None,
         |at, file, square, side| {
             let (line, placement, (rect, kind)) = placed[at];
             let row = common_row("lines", page, file, square, side);
@@ -779,7 +779,7 @@ fn headwords(args: &HeadwordArgs) -> Result<()> {
         writer.page(
             &page,
             &rects,
-            |_| false,
+            |_| None,
             |at, file, square, _| {
                 json!({
                     "source": page.source.display().to_string(),
