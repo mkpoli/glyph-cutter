@@ -16,7 +16,7 @@ await init()
 const page = new Page(width, height, rgba)            // a canvas's pixels
 page.areas()                                          // text areas, without a model
 const cut = JSON.parse(await page.cut(detect, classify, frame, 3429, 128, true))
-// cut.boxes: [{ box: [x, y, w, h], probability, kind }]
+// cut.boxes: [{ box: [x, y, w, h], probability, kind, zone }]
 const crop = page.crop(x, y, w, h, 0.08, 384, page.paper())
 page.free()
 ```

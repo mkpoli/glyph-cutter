@@ -11,6 +11,7 @@ use glyph_cutter::layout::{self, Profile};
 use glyph_cutter::raster::Rgb;
 use glyph_cutter::schema::{Detection, Rect, Tensor};
 use glyph_cutter::segment::{self, Options, Reading};
+use glyph_cutter::{ink, zones};
 use js_sys::{Array, Float32Array, Function, Promise, Reflect};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -170,9 +171,16 @@ impl Page {
         )
         .await
         .map_err(failure)?;
+        let rects: Vec<_> = pieces.iter().map(|piece| piece.rect).collect();
+        let zones = if rects.is_empty() {
+            Vec::new()
+        } else {
+            zones::label_zones(&ink::ink_map(&self.0), &found, &rects)
+        };
         let boxes: Vec<_> = pieces
             .iter()
-            .map(|piece| json!({"box": piece.rect.rounded(), "probability": piece.probability, "kind": piece.kind.name()}))
+            .zip(zones)
+            .map(|(piece, zone)| json!({"box": piece.rect.rounded(), "probability": piece.probability, "kind": piece.kind.name(), "zone": zone}))
             .collect();
         let areas: Vec<_> = found.inner_areas.iter().map(Rect::rounded).collect();
         Ok(json!({"boxes": boxes, "page_box": found.page_box.rounded(), "inner_areas": areas}).to_string())

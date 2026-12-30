@@ -147,7 +147,7 @@ impl PageLayout {
         if area <= 0.0 || rect.intersection(&self.page_box) / area < min_overlap {
             return "outside";
         }
-        if self.contains_box(rect, min_overlap) {
+        if !self.inner_areas.is_empty() && self.contains_box(rect, min_overlap) {
             return "inner";
         }
         let touches = |zone: &Rect| rect.intersection(zone) / area >= 0.25;
@@ -165,7 +165,8 @@ impl PageLayout {
         match nearest {
             Some(inner) if y < inner.y => "head",
             Some(inner) if y > inner.y2() => "foot",
-            _ => "margin",
+            Some(_) => "margin",
+            None => "inner",
         }
     }
 }

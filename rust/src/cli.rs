@@ -25,7 +25,7 @@ use crate::raster::Rgb;
 use crate::schema::Rect;
 use crate::segment::{self, Reading, Style};
 use crate::sources::{Page, Selection, each_page, expand_user, normal_path, parse_pages};
-use crate::{annotate, models, transcript, typeset};
+use crate::{annotate, ink, models, transcript, typeset, zones};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -602,8 +602,8 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
     let Models { detector, classifier, cutter, directory } = models;
     let framing =
         cutter.framing.as_ref().with_context(|| format!("no frame.json in {}", directory.display()))?;
+    let layout = layout::analyze(image, Profile::Auto);
     let pieces = if mode.layout {
-        let layout = layout::analyze(image, Profile::Auto);
         let (sized, reading) = (mode.sized, mode.reading);
         at_once(segment::cut_inner_areas(
             image,
@@ -620,6 +620,8 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
         segment::ordered(pieces, mode.reading)
     };
     let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
+    let zones =
+        if rects.is_empty() { Vec::new() } else { zones::label_zones(&ink::ink_map(image), &layout, &rects) };
     writer.page(page, &rects, |at, file, square, side| {
         let piece = &pieces[at];
         let row = common_row("page", page, file, square, side);
@@ -630,6 +632,7 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
                 "box": piece.rect.rounded(),
                 "probability": round_digits(piece.probability, 6),
                 "kind": piece.kind.name(),
+                "zone": zones[at],
                 "detections": piece.detections,
             }),
         )

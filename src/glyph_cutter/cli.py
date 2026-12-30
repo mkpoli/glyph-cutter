@@ -13,8 +13,10 @@ from . import annotate, crop, headwords, layout, models, segment, transcript, ty
 from .classify import Classifier
 from .cut import Cutter
 from .detect import Detector
+from .ink import ink_map
 from .schema import Box, Detection, Piece, Placement
 from .sources import Page, iter_pages, parse_pages
+from .zones import label_zones
 
 app = typer.Typer(
     help="Cut square character crops out of scanned classical books.",
@@ -208,8 +210,8 @@ def cut_book(
             if mode == "page":
                 if cutter.framing is None:
                     raise RuntimeError(f"no frame.json in {directory}")
+                page_layout = layout.analyze(image)
                 if use_layout:
-                    page_layout = layout.analyze(image)
                     pieces = segment.cut_inner_areas(
                         image,
                         detector,
@@ -241,12 +243,14 @@ def cut_book(
                     typer.echo(f"{page.source.name} p{page.number}: no characters found", err=True)
                     skipped += 1
                     continue
-                for index, piece in enumerate(pieces, start=1):
+                zones = label_zones(ink_map(image), page_layout, [p.box for p in pieces])
+                for index, (piece, zone) in enumerate(zip(pieces, zones, strict=True), start=1):
                     crop_count += _write_piece(
                         manifest,
                         image,
                         paper,
                         piece,
+                        zone,
                         page,
                         page_dir,
                         index,
@@ -397,6 +401,7 @@ def _write_piece(
     image,
     paper,
     piece: Piece,
+    zone: str,
     page: Page,
     page_dir: Path,
     index: int,
@@ -417,6 +422,7 @@ def _write_piece(
             "box": [round(piece.box.x), round(piece.box.y), round(piece.box.w), round(piece.box.h)],
             "probability": round(piece.probability, 6),
             "kind": piece.kind,
+            "zone": zone,
             "detections": list(piece.detections),
         }
     )

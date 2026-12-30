@@ -31,3 +31,4 @@ pub mod segment;
 pub mod sources;
 pub mod transcript;
 pub mod typeset;
+pub mod zones;
