@@ -423,11 +423,88 @@ pub fn ordered(mut pieces: Vec<Piece>, reading: Reading) -> Vec<Piece> {
     let width = median(&pieces.iter().map(|piece| piece.rect.w.max(piece.rect.h)).collect::<Vec<_>>());
     let centre = |piece: &Piece| piece.rect.centre().0;
     pieces.sort_by(|a, b| centre(b).total_cmp(&centre(a)));
-    // A column may drift a little without splitting in two.
+    let breadth = median(&pieces.iter().map(|piece| piece.rect.w).collect::<Vec<_>>());
+    for column in pieces.chunk_by_mut(|a, b| (centre(a) - centre(b)).abs() <= 0.5 * width) {
+        read_column(column, width, breadth);
+    }
     pieces
-        .chunk_by_mut(|a, b| (centre(a) - centre(b)).abs() <= 0.5 * width)
-        .for_each(|column| column.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y)));
-    pieces
+}
+
+/// Follow parallel columns when offset characters have linked their centres.
+fn read_column(column: &mut [Piece], size: f64, breadth: f64) {
+    let x = |p: &Piece| p.rect.centre().0;
+    let span = x(&column[0]) - x(&column[column.len() - 1]);
+    column.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
+    if column.len() < 4 || span < breadth {
+        return;
+    }
+    // Repeated sideways jumps distinguish parallel columns from a single leaning one.
+    let scale = size.min(1.25 * breadth);
+    let mut steps = column.windows(2).map(|pair| x(&pair[0]) - x(&pair[1]));
+    if !steps.clone().any(|dx| dx >= 0.75 * scale) || !steps.any(|dx| dx <= -0.75 * scale) {
+        return;
+    }
+
+    let mut tracks: Vec<Vec<usize>> = Vec::new();
+    let reach = 0.6 * scale;
+    for (i, piece) in column.iter().enumerate() {
+        let mut best = None;
+        let mut cost = f64::INFINITY;
+        for track in &mut tracks {
+            let last = &column[track[track.len() - 1]];
+            let mut distance = (x(piece) - x(last)).abs();
+            if distance > reach || piece.rect.y - last.rect.y < 0.25 * piece.rect.h.min(last.rect.h) {
+                continue;
+            }
+            // Prefer a continuing column over a closer one that has ended.
+            if piece.rect.y - last.rect.y2() > size {
+                distance += reach;
+            }
+            if distance < cost {
+                best = Some(track);
+                cost = distance;
+            }
+        }
+        if let Some(track) = best {
+            track.push(i);
+        } else {
+            tracks.push(vec![i]);
+        }
+    }
+    if tracks.iter().filter(|t| t.len() > 1).count() < 2 {
+        return;
+    }
+    // Compare unequal-length columns at a common height on a tilted page.
+    let mut slopes = Vec::new();
+    for track in &tracks {
+        let first = &column[track[0]];
+        let last = &column[track[track.len() - 1]];
+        let dy = last.rect.y - first.rect.y;
+        if track.len() >= 3 && dy > 0.0 {
+            slopes.push((x(last) - x(first)) / dy);
+        }
+    }
+    let slope = if slopes.is_empty() { 0.0 } else { median(&slopes) };
+    let mut positioned: Vec<_> = tracks
+        .into_iter()
+        .map(|track| {
+            let centres: Vec<_> = track.iter().map(|&i| x(&column[i]) - slope * column[i].rect.y).collect();
+            (median(&centres), track)
+        })
+        .collect();
+    positioned.sort_by(|a, b| b.0.total_cmp(&a.0));
+    // Permute in place without copying detection lists.
+    let mut destination = vec![0; column.len()];
+    for (to, from) in positioned.into_iter().flat_map(|(_, track)| track).enumerate() {
+        destination[from] = to;
+    }
+    for i in 0..column.len() {
+        while destination[i] != i {
+            let to = destination[i];
+            column.swap(i, to);
+            destination.swap(i, to);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -449,6 +526,56 @@ mod tests {
         assert_eq!(places(Reading::Rtl), [(105.0, 0.0), (100.0, 50.0), (0.0, 0.0), (2.0, 50.0)]);
         assert_eq!(places(Reading::Ltr), [(0.0, 0.0), (105.0, 0.0), (2.0, 50.0), (100.0, 50.0)]);
         assert_eq!(places(Reading::None), [(0.0, 0.0), (100.0, 50.0), (105.0, 0.0), (2.0, 50.0)]);
+    }
+
+    #[test]
+    fn rtl_separates_columns_linked_by_offset_characters() {
+        let pieces = vec![
+            piece(0.0, 0.0),
+            piece(27.0, 0.0),
+            piece(9.0, 20.0),
+            piece(19.0, 20.0),
+            piece(0.0, 40.0),
+            piece(27.0, 40.0),
+        ];
+        let result = ordered(pieces, Reading::Rtl);
+        let xs: Vec<_> = result.iter().map(|p| p.rect.x).collect();
+        assert_eq!(xs, [27.0, 19.0, 27.0, 0.0, 9.0, 0.0]);
+    }
+
+    #[test]
+    fn rtl_tracks_staggered_and_overlapping_columns() {
+        let leaning = |x: f64| (0..6).map(|i| piece(x + 8.0 * i as f64, 20.0 * i as f64)).collect::<Vec<_>>();
+        for (right, left) in [
+            (
+                vec![piece(27.0, 0.0), piece(18.0, 20.0), piece(27.0, 40.0)],
+                vec![piece(0.0, 0.0), piece(10.0, 20.0), piece(0.0, 40.0)],
+            ),
+            (
+                vec![piece(27.0, 0.0), piece(19.0, 40.0), piece(27.0, 80.0)],
+                vec![piece(0.0, 20.0), piece(9.0, 60.0), piece(0.0, 100.0)],
+            ),
+            (leaning(27.0), leaning(0.0)),
+        ] {
+            let expected = [right, left].concat();
+            assert_eq!(ordered(expected.iter().rev().cloned().collect(), Reading::Rtl), expected);
+        }
+    }
+
+    #[test]
+    fn rtl_orders_leaning_columns_of_unequal_length() {
+        for (dx, n, m) in [(7.0, 3, 12), (8.0, 2, 10), (10.0, 6, 6)] {
+            let column = |x: f64, count| (0..count).map(move |i| piece(x + dx * i as f64, 20.0 * i as f64));
+            let expected: Vec<_> = column(27.0, n).chain(column(0.0, m)).collect();
+            assert_eq!(ordered(expected.iter().rev().cloned().collect(), Reading::Rtl), expected);
+        }
+    }
+
+    #[test]
+    fn rtl_keeps_a_single_sloping_column_together() {
+        let pieces = (0..6).rev().map(|i| piece(8.0 * i as f64, 20.0 * i as f64)).collect();
+        let result = ordered(pieces, Reading::Rtl);
+        assert!(result.is_sorted_by_key(|p| p.rect.y as i32));
     }
 
     #[test]

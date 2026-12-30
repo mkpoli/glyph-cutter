@@ -53,6 +53,21 @@ def test_reading_order_rtl_starts_at_the_right_column():
     assert [piece.box.x for piece in segment.ordered(pieces, "ltr")] == [10, 100, 100]
 
 
+def test_rtl_separates_columns_linked_by_offset_characters():
+    # The largest gap between neighbouring centres is only half a character.
+    pieces = [
+        Piece(Box(x, y, 20, 20), "box", 0.9)
+        for x, y in [(0, 0), (27, 0), (9, 20), (19, 20), (0, 40), (27, 40)]
+    ]
+    assert segment.ordered(pieces) == [pieces[i] for i in (1, 3, 5, 0, 2, 4)]
+    assert segment.ordered(pieces, "none") == pieces
+
+
+def test_rtl_keeps_a_single_sloping_column_together():
+    pieces = [Piece(Box(i * 8, i * 20, 20, 20), "box", 0.9) for i in range(6)]
+    assert segment.ordered(pieces[::-1]) == pieces
+
+
 def test_reading_order_ltr_reads_top_to_bottom():
     pieces = [
         Piece(Box(100, 20, 20, 20), "box", 0.9),
@@ -122,3 +137,23 @@ def test_per_column_style_routing_mixed_page() -> None:
     ]
     styles_by_x = {round(all_dets[c.members[0]].box.x): c.style for c in cols}
     assert styles_by_x == {400: "kai", 200: "cursive", 60: "cursive"}
+
+
+def test_rtl_tracks_staggered_and_overlapping_columns():
+    for left, right in [
+        ([(0, 0), (10, 20), (0, 40)], [(27, 0), (18, 20), (27, 40)]),
+        ([(0, 20), (9, 60), (0, 100)], [(27, 0), (19, 40), (27, 80)]),
+        ([(8 * i, 20 * i) for i in range(6)], [(27 + 8 * i, 20 * i) for i in range(6)]),
+    ]:
+        expected = [Piece(Box(x, y, 20, 20), "box", 0.9) for x, y in right + left]
+        assert segment.ordered(expected[::-1]) == expected
+
+
+def test_rtl_orders_leaning_columns_of_unequal_length():
+    for dx, n, m in [(7, 3, 12), (8, 2, 10), (10, 6, 6)]:
+        expected = [
+            Piece(Box(x + dx * i, 20 * i, 20, 20), "box", 0.9)
+            for x, count in [(27, n), (0, m)]
+            for i in range(count)
+        ]
+        assert segment.ordered(expected[::-1]) == expected
