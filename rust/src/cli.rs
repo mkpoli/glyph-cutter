@@ -19,6 +19,7 @@ use crate::json::{dumps, dumps_indented};
 use crate::layout::{self, Profile};
 use crate::num::round_digits;
 use crate::onnx::Device;
+use crate::pool::at_once;
 use crate::pool::{self, cores};
 use crate::raster::Rgb;
 use crate::schema::Rect;
@@ -377,7 +378,9 @@ impl Models {
     }
 
     fn boxes(&mut self, image: &Rgb, sized: bool) -> Result<Vec<crate::schema::Detection>> {
-        if sized { self.detector.boxes_sized(image) } else { self.detector.boxes(image) }
+        at_once(async {
+            if sized { self.detector.boxes_sized(image).await } else { self.detector.boxes(image).await }
+        })
     }
 }
 
@@ -602,7 +605,7 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
     let pieces = if mode.layout {
         let layout = layout::analyze(image, Profile::Auto);
         let (sized, reading) = (mode.sized, mode.reading);
-        segment::cut_inner_areas(
+        at_once(segment::cut_inner_areas(
             image,
             detector,
             classifier,
@@ -611,9 +614,9 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
             sized,
             reading,
             &mode.options,
-        )?
+        ))?
     } else {
-        let pieces = segment::cut_page(&detections, image, classifier, framing, &mode.options)?;
+        let pieces = at_once(segment::cut_page(&detections, image, classifier, framing, &mode.options))?;
         segment::ordered(pieces, mode.reading)
     };
     let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
@@ -642,7 +645,7 @@ fn cut_lines(
     writer: &mut Writer,
 ) -> Result<()> {
     let detections = models.boxes(&page.image, sized)?;
-    let placements = models.cutter.cut(lines, &detections, &page.image, &mut models.classifier)?;
+    let placements = at_once(models.cutter.cut(lines, &detections, &page.image, &mut models.classifier))?;
     let placed: Vec<_> = lines
         .iter()
         .zip(&placements)

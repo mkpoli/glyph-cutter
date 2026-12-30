@@ -9,14 +9,16 @@
 //! `logits` and `pred_boxes` (centre form, relative to the tile), or one `dets` tensor of pixel
 //! `x1, y1, x2, y2, score`.
 
+#[cfg(feature = "native")]
 use std::path::Path;
 
 use anyhow::{Result, bail};
 
 use crate::num::{Histogram, percentile_f64, round_even};
-use crate::onnx::{Device, Model, Sessions, Tensor};
+#[cfg(feature = "native")]
+use crate::onnx::{Device, Model, Sessions};
 use crate::raster::{Filter, Gray, Rgb};
-use crate::schema::{Detection, Rect};
+use crate::schema::{Detection, Rect, Tensor};
 
 pub const TILE: usize = 1024;
 pub const OVERLAP: usize = 128;
@@ -44,6 +46,7 @@ const MAX_PER_TILE: usize = 1500;
 /// How many tiles are read side by side. The last bits of the model's output depend on how many threads a
 /// session has, so each keeps ONNX Runtime's own number, as in the Python package. On the 10-core Mac
 /// this was measured on that is 5, which leaves room for a second session; elsewhere it may be every core.
+#[cfg(feature = "native")]
 const SESSIONS: usize = if cfg!(target_os = "macos") { 2 } else { 1 };
 
 /// A box as `x1, y1, x2, y2`.
@@ -232,14 +235,15 @@ fn by_score(found: &mut [Detection]) {
     });
 }
 
-/// What finds characters on a page.
+/// What finds characters on a page. The boxes may come later, as they do in a browser.
+#[allow(async_fn_in_trait)]
 pub trait FindBoxes {
     /// Every character box of the page, highest score first.
-    fn boxes(&mut self, page: &Rgb) -> Result<Vec<Detection>>;
+    async fn boxes(&mut self, page: &Rgb) -> Result<Vec<Detection>>;
 
     /// The page's boxes, found enlarged when its writing is smaller than the detector knows.
-    fn boxes_sized(&mut self, page: &Rgb) -> Result<Vec<Detection>> {
-        let own = self.boxes(page)?;
+    async fn boxes_sized(&mut self, page: &Rgb) -> Result<Vec<Detection>> {
+        let own = self.boxes(page).await?;
         let scale = enlargement(own.iter().map(|found| found.rect));
         if scale == 1.0 {
             return Ok(own);
@@ -247,7 +251,8 @@ pub trait FindBoxes {
         let side = |length: usize| round_even(length as f64 * scale) as usize;
         let enlarged = page.resize(side(page.width), side(page.height), Filter::Lanczos);
         let found = self
-            .boxes(&enlarged)?
+            .boxes(&enlarged)
+            .await?
             .into_iter()
             .filter_map(|found| {
                 let Rect { x, y, .. } = found.rect;
@@ -262,6 +267,7 @@ pub trait FindBoxes {
 }
 
 /// A detector over an exported ONNX model.
+#[cfg(feature = "native")]
 pub struct Detector {
     models: Sessions,
     /// The lowest score a detection keeps.
@@ -270,6 +276,7 @@ pub struct Detector {
     nms: f32,
 }
 
+#[cfg(feature = "native")]
 impl Detector {
     pub fn load(path: &Path, score: f64, nms: f64, device: Device) -> Result<Self> {
         for (name, value) in [("score", score), ("nms", nms)] {
@@ -295,17 +302,22 @@ impl Detector {
         (x, y): (usize, usize),
     ) -> Result<Vec<(Corners, f32)>> {
         let outputs = model.run([1, 3, TILE, TILE], &tile_array(page, x, y))?;
-        let mut found = decode(&outputs)?;
-        found.retain(|(_, score)| *score >= least);
-        if found.len() > MAX_PER_TILE {
-            found.sort_by(|a, b| b.1.total_cmp(&a.1));
-            found.truncate(MAX_PER_TILE);
-        }
-        for (corners, _) in &mut found {
-            corners.iter_mut().for_each(|v| *v = v.clamp(0.0, TILE as f32));
-        }
-        Ok(found)
+        tile_boxes(&outputs, least)
     }
+}
+
+/// The boxes a tile's outputs hold, with their scores, where these reach `least`.
+pub fn tile_boxes(outputs: &[Tensor], least: f32) -> Result<Vec<(Corners, f32)>> {
+    let mut found = decode(outputs)?;
+    found.retain(|(_, score)| *score >= least);
+    if found.len() > MAX_PER_TILE {
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        found.truncate(MAX_PER_TILE);
+    }
+    for (corners, _) in &mut found {
+        corners.iter_mut().for_each(|v| *v = v.clamp(0.0, TILE as f32));
+    }
+    Ok(found)
 }
 
 /// Boxes on a tile and their scores.
@@ -350,49 +362,62 @@ fn sigmoid(value: f32) -> f32 {
     1.0 / (1.0 + (-value).exp())
 }
 
+/// Origins of the tiles that cover a page, row by row.
+pub fn tiles_of(page: &Rgb) -> Vec<(usize, usize)> {
+    let columns = tile_origins(page.width);
+    tile_origins(page.height).into_iter().flat_map(|y| columns.iter().map(move |&x| (x, y))).collect()
+}
+
+/// A page's boxes from those found on its tiles, highest score first.
+pub fn page_boxes(
+    page: &Rgb,
+    tiles: &[(usize, usize)],
+    found: Vec<Vec<(Corners, f32)>>,
+    nms: f32,
+) -> Vec<Detection> {
+    const EDGE: f32 = 0.5;
+    const FAR: f32 = TILE as f32 - EDGE;
+    let mut raw: Vec<Raw> = Vec::new();
+    for (&(x, y), found) in tiles.iter().zip(found) {
+        for (corners, score) in found {
+            let [x1, y1, x2, y2] = corners;
+            let clipped = (x > 0 && x1 <= EDGE)
+                || (y > 0 && y1 <= EDGE)
+                || (x + TILE < page.width && x2 >= FAR)
+                || (y + TILE < page.height && y2 >= FAR);
+            let (dx, dy) = (x as f32, y as f32);
+            let (w, h) = (page.width as f32, page.height as f32);
+            let corners = [
+                (x1 + dx).clamp(0.0, w),
+                (y1 + dy).clamp(0.0, h),
+                (x2 + dx).clamp(0.0, w),
+                (y2 + dy).clamp(0.0, h),
+            ];
+            raw.push(Raw { corners, score, clipped });
+        }
+    }
+    let mut found: Vec<Detection> = suppress(raw, nms)
+        .into_iter()
+        .filter_map(|raw| {
+            let rect = to_rect(raw.corners.map(f64::from), page)?;
+            Some(Detection { rect, score: raw.score as f64 })
+        })
+        .collect();
+    let rects: Vec<Rect> = found.iter().map(|found| found.rect).collect();
+    let mut stands = inked(page, &rects, INK).into_iter();
+    found.retain(|_| stands.next().unwrap_or(false));
+    by_score(&mut found);
+    found
+}
+
+#[cfg(feature = "native")]
 impl FindBoxes for Detector {
-    fn boxes(&mut self, page: &Rgb) -> Result<Vec<Detection>> {
-        const EDGE: f32 = 0.5;
-        const FAR: f32 = TILE as f32 - EDGE;
-        let mut raw: Vec<Raw> = Vec::new();
-        let columns = tile_origins(page.width);
-        let tiles: Vec<(usize, usize)> = tile_origins(page.height)
-            .into_iter()
-            .flat_map(|y| columns.iter().map(move |&x| (x, y)))
-            .collect();
+    async fn boxes(&mut self, page: &Rgb) -> Result<Vec<Detection>> {
+        let tiles = tiles_of(page);
         let least = self.score;
         let found =
             self.models.share(tiles.len(), |model, at| Self::detect_tile(model, least, page, tiles[at]))?;
-        for (&(x, y), found) in tiles.iter().zip(found) {
-            for (corners, score) in found {
-                let [x1, y1, x2, y2] = corners;
-                let clipped = (x > 0 && x1 <= EDGE)
-                    || (y > 0 && y1 <= EDGE)
-                    || (x + TILE < page.width && x2 >= FAR)
-                    || (y + TILE < page.height && y2 >= FAR);
-                let (dx, dy) = (x as f32, y as f32);
-                let (w, h) = (page.width as f32, page.height as f32);
-                let corners = [
-                    (x1 + dx).clamp(0.0, w),
-                    (y1 + dy).clamp(0.0, h),
-                    (x2 + dx).clamp(0.0, w),
-                    (y2 + dy).clamp(0.0, h),
-                ];
-                raw.push(Raw { corners, score, clipped });
-            }
-        }
-        let mut found: Vec<Detection> = suppress(raw, self.nms)
-            .into_iter()
-            .filter_map(|raw| {
-                let rect = to_rect(raw.corners.map(f64::from), page)?;
-                Some(Detection { rect, score: raw.score as f64 })
-            })
-            .collect();
-        let rects: Vec<Rect> = found.iter().map(|found| found.rect).collect();
-        let mut stands = inked(page, &rects, INK).into_iter();
-        found.retain(|_| stands.next().unwrap_or(false));
-        by_score(&mut found);
-        Ok(found)
+        Ok(page_boxes(page, &tiles, found, self.nms))
     }
 }
 

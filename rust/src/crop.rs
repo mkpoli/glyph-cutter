@@ -1,13 +1,20 @@
 //! Turn a character box into a square crop and record it.
 
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::Path;
+#[cfg(feature = "native")]
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
 
+#[cfg(feature = "native")]
 use anyhow::{Context, Result};
+#[cfg(feature = "native")]
 use serde_json::Value;
 
+#[cfg(feature = "native")]
 use crate::codec::{self, Format};
+#[cfg(feature = "native")]
 use crate::json;
 use crate::num::Histogram;
 use crate::raster::{Filter, Rgb};
@@ -56,6 +63,7 @@ pub fn crop_square(image: &Rgb, rect: &Rect, padding: f64, size: usize, paper: [
 }
 
 /// Writes a crop, creating its directory.
+#[cfg(feature = "native")]
 pub fn save_crop(image: &Rgb, path: &Path, format: Format, quality: u8) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
@@ -65,10 +73,12 @@ pub fn save_crop(image: &Rgb, path: &Path, format: Format, quality: u8) -> Resul
 }
 
 /// A JSONL manifest of crops, one row each.
+#[cfg(feature = "native")]
 pub struct Manifest {
     handle: BufWriter<File>,
 }
 
+#[cfg(feature = "native")]
 impl Manifest {
     pub fn create(directory: &Path) -> Result<Self> {
         std::fs::create_dir_all(directory).with_context(|| format!("creating {}", directory.display()))?;

@@ -11,27 +11,32 @@ keywords = ["kuzushiji", "hanzi", "cjk", "paleography", "crops"]
 categories = ["command-line-utilities", "multimedia::images"]
 
 [features]
-default = ["pdf"]
+default = ["native", "pdf"]
+# The command line: ONNX Runtime, image files and threads. Without it the crate is the cutting alone, which
+# also compiles to WebAssembly.
+native = [
+    "dep:clap", "dep:flate2", "dep:image", "dep:ort", "dep:sha2", "dep:tiny_http", "dep:turbojpeg", "dep:ureq", "dep:webp",
+]
 # PDF input through MuPDF, the engine PyMuPDF wraps. MuPDF is AGPL-3.0.
-pdf = ["dep:mupdf"]
+pdf = ["native", "dep:mupdf"]
 # The CUDA execution provider of ONNX Runtime.
-cuda = ["ort/cuda"]
+cuda = ["native", "ort/cuda"]
 
 [dependencies]
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive"], optional = true }
 # Makes PNG compression use zlib-rs, which is faster than the default backend.
-flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff"] }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tiff"], optional = true }
 mupdf = { version = "0.8", default-features = false, features = ["base14-fonts"], optional = true }
-ort = "2.0.0-rc.15"
+ort = { version = "2.0.0-rc.15", optional = true }
 serde_json = { version = "1", features = ["preserve_order"] }
-sha2 = "0.11"
-tiny_http = "0.12"
-turbojpeg = { version = "1.6", default-features = false, features = ["cmake"] }
+sha2 = { version = "0.11", optional = true }
+tiny_http = { version = "0.12", optional = true }
+turbojpeg = { version = "1.6", default-features = false, features = ["cmake"], optional = true }
 unicode-normalization = "0.1"
-ureq = "3"
-webp = { version = "0.3", default-features = false }
+ureq = { version = "3", optional = true }
+webp = { version = "0.3", default-features = false, optional = true }
 
 [dev-dependencies]
 criterion = "0.8"
@@ -40,9 +45,23 @@ tempfile = "3"
 [profile.release]
 lto = "thin"
 
+[[bin]]
+name = "glyph-cutter"
+path = "src/main.rs"
+required-features = ["native"]
+
 [[bench]]
 name = "stages"
 harness = false
+required-features = ["native"]
+
+[[example]]
+name = "primitives"
+required-features = ["native"]
+
+[[test]]
+name = "golden"
+required-features = ["native"]
 
 # The tests cut whole pages, which takes ten times as long without optimisation.
 [profile.dev]

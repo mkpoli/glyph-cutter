@@ -3,39 +3,50 @@
 //! One crop is one written character. It is converted to grey, padded to a square with white, resized to
 //! the side the model takes, and normalised with the ImageNet statistics averaged over the channels.
 
-use std::ops::Range;
-use std::path::Path;
+#[cfg(feature = "native")]
+use std::{ops::Range, path::Path};
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
+#[cfg(feature = "native")]
+use anyhow::{Context, bail};
+#[cfg(feature = "native")]
 use serde_json::Value;
 
+#[cfg(feature = "native")]
 use crate::onnx::{Device, Model, Sessions};
+#[cfg(feature = "native")]
 use crate::pool::cores;
 use crate::raster::{Filter, Gray, Rgb};
 
+#[cfg(feature = "native")]
 const SIZE: usize = 96;
 const MEAN: f32 = 0.449;
 const STD: f32 = 0.226;
 /// Crops given to one run of a model whose batch size is free, by one session and by each of several. The
 /// first is the Python package's number, which decides when a crop is left by itself.
+#[cfg(feature = "native")]
 const CHUNK: usize = 32;
+#[cfg(feature = "native")]
 const SHARED_CHUNK: usize = 8;
 /// Crops in every run on a GPU, which prepares itself anew for each batch size it meets.
+#[cfg(feature = "native")]
 const GPU_CHUNK: usize = 64;
 /// The most sessions that read crops side by side. Each takes about 130 MB.
+#[cfg(feature = "native")]
 const SESSIONS: usize = 4;
 
-/// What gives crops their class probabilities.
+/// What gives crops their class probabilities. These may come later, as they do in a browser.
+#[allow(async_fn_in_trait)]
 pub trait Classify {
     fn classes(&self) -> &[String];
     /// One row of class probabilities for each crop.
     ///
     /// A row does not depend on the other crops, so a caller may ask for some now and others later.
-    fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>>;
+    async fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>>;
 
     /// The row of a crop the Python package gives the model by itself, which changes its last bits.
-    fn probabilities_alone(&mut self, crop: &Rgb) -> Result<Vec<f64>> {
-        Ok(self.probabilities(std::slice::from_ref(crop))?.remove(0))
+    async fn probabilities_alone(&mut self, crop: &Rgb) -> Result<Vec<f64>> {
+        Ok(self.probabilities(std::slice::from_ref(crop)).await?.remove(0))
     }
 
     /// Whether the Python package would give the model the last of `count` crops by itself.
@@ -45,6 +56,7 @@ pub trait Classify {
 }
 
 /// The class order of a `classes.json`, which is a list or an object with a `classes` key.
+#[cfg(feature = "native")]
 pub fn read_classes(path: &Path) -> Result<Vec<String>> {
     let name = path.display();
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {name}"))?;
@@ -70,7 +82,7 @@ pub fn preprocess(crop: &Rgb, size: usize) -> Gray {
     canvas.resize(size, size, Filter::Bilinear)
 }
 
-fn softmax(logits: &[f32]) -> Vec<f64> {
+pub fn softmax(logits: &[f32]) -> Vec<f64> {
     let highest = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max) as f64;
     let raised: Vec<f64> = logits.iter().map(|&v| (v as f64 - highest).exp()).collect();
     let total = crate::num::sum_f64(&raised);
@@ -79,12 +91,14 @@ fn softmax(logits: &[f32]) -> Vec<f64> {
 
 /// Divides `count` crops into even runs of at most `most`, enough to give every session as many. A run holds
 /// at least two crops, unless there is only one.
+#[cfg(feature = "native")]
 fn split(count: usize, most: usize, sessions: usize) -> Vec<Range<usize>> {
     let runs = count.div_ceil(most).next_multiple_of(sessions).min(count / 2).max(count.min(1));
     (0..runs).map(|at| count * at / runs..count * (at + 1) / runs).collect()
 }
 
 /// A classifier over an exported ONNX model and its class list.
+#[cfg(feature = "native")]
 pub struct Classifier {
     models: Sessions,
     classes: Vec<String>,
@@ -94,6 +108,7 @@ pub struct Classifier {
     free: bool,
 }
 
+#[cfg(feature = "native")]
 impl Classifier {
     /// Loads a model whose `classes.json` lies beside it or in the directory above.
     pub fn load(path: &Path, device: Device) -> Result<Self> {
@@ -129,12 +144,13 @@ impl Classifier {
     }
 }
 
+#[cfg(feature = "native")]
 impl Classify for Classifier {
     fn classes(&self) -> &[String] {
         &self.classes
     }
 
-    fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
+    async fn probabilities(&mut self, crops: &[Rgb]) -> Result<Vec<Vec<f64>>> {
         if self.free && crops.len() == 1 {
             // Beside another crop, a crop's row is what it is in any larger batch.
             let mut rows = self.read(&[&crops[0], &crops[0]])?;
@@ -144,7 +160,7 @@ impl Classify for Classifier {
         self.read(&crops.iter().collect::<Vec<_>>())
     }
 
-    fn probabilities_alone(&mut self, crop: &Rgb) -> Result<Vec<f64>> {
+    async fn probabilities_alone(&mut self, crop: &Rgb) -> Result<Vec<f64>> {
         Ok(self.read(&[crop])?.remove(0))
     }
 
@@ -153,6 +169,7 @@ impl Classify for Classifier {
     }
 }
 
+#[cfg(feature = "native")]
 impl Classifier {
     fn read(&mut self, crops: &[&Rgb]) -> Result<Vec<Vec<f64>>> {
         if let Some(crop) = crops.iter().find(|crop| crop.width < 1 || crop.height < 1) {
@@ -218,7 +235,7 @@ impl Classifier {
 }
 
 /// Writes a crop as the three equal planes the model takes.
-fn normalise(crop: &Rgb, size: usize, planes: &mut [f32]) {
+pub fn normalise(crop: &Rgb, size: usize, planes: &mut [f32]) {
     let grey = preprocess(crop, size);
     let (first, others) = planes.split_at_mut(size * size);
     for (slot, &value) in first.iter_mut().zip(&grey.data) {
@@ -228,6 +245,7 @@ fn normalise(crop: &Rgb, size: usize, planes: &mut [f32]) {
 }
 
 /// The probabilities of the first `count` crops of a batch.
+#[cfg(feature = "native")]
 fn rows_of(
     model: &mut Model,
     count: usize,
@@ -273,6 +291,7 @@ mod tests {
         assert_eq!(values[2], 1.0);
     }
 
+    #[cfg(feature = "native")]
     #[test]
     fn no_crop_is_left_by_itself() {
         for (most, sessions) in [(8, 4), (8, 2), (32, 1)] {
