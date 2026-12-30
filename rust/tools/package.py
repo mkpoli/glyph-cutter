@@ -50,9 +50,17 @@ TEXTS_FOR = {"ort-sys": "2.0.0-rc.15", "mupdf-sys": "0.8.0"}
 
 JPEG = "This software is based in part on the work of the Independent JPEG Group."
 
-MICROSOFT = """The msvcp140 and vcruntime140 files are passed on under the terms for Visual Studio's
-redistributable code: https://learn.microsoft.com/visualstudio/releases/2022/redistribution
-"""
+# Upstream tags v1.31.0 (ThirdPartyNotices.txt) and VER-2-13-3 (docs/FTL.TXT and docs/GPLv2.TXT).
+NATIVE_TEXTS = (
+    "onnxruntime-1.31.0-ThirdPartyNotices.txt",
+    "freetype-2.13.3-FTL.txt",
+    "freetype-2.13.3-GPLv2.txt",
+)
+# English license.rtf in Microsoft's VS 2022 VC_redist.x64.exe 14.44.35211.
+# https://aka.ms/vs/17/release/vc_redist.x64.exe
+# SHA-256 cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b
+MSVC_TEXT = "msvc-2015-2022-runtime.txt"
+MSVC_DLLS = ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll")
 
 # Parts of MuPDF's third-party folder that are not built into the program.
 UNUSED = {"curl", "freeglut", "leptonica", "plugins", "tesseract", "utils", "zint", "zxing-cpp"}
@@ -135,11 +143,24 @@ def licence_files(folder: Path) -> Iterator[Path]:
 
 
 def licences(target: str) -> str:
-    parts = [JPEG, f"ONNX Runtime\n\n{ONNX_RUNTIME}"]
+    parts = [
+        JPEG,
+        f"ONNX Runtime\n\n{ONNX_RUNTIME}",
+        "Portions of this software are copyright © 2024 The FreeType Project (www.freetype.org). "
+        "All rights reserved. FreeType is used under the FreeType Project License.",
+    ]
+    texts = NATIVE_TEXTS
     if "windows" in target:
-        parts.append(f"Microsoft libraries beside the program\n\n{MICROSOFT}")
-    for file in sorted((CRATE / "licences").iterdir()):
-        parts.append(f"{file.name}\n\n{file.read_text(encoding='utf-8', errors='replace').strip()}")
+        parts.append(
+            f"Microsoft Visual C++ runtime: {', '.join(MSVC_DLLS)}\n"
+            "https://learn.microsoft.com/visualstudio/releases/2022/redistribution"
+        )
+        texts += (MSVC_TEXT,)
+    for name in texts:
+        text = (CRATE / "licences" / name).read_text(encoding="utf-8").strip()
+        if not text:
+            sys.exit(f"empty licence: {name}")
+        parts.append(f"{name}\n\n{text}")
     for package in crates(target):
         if TEXTS_FOR.get(package["name"], package["version"]) != package["version"]:
             sys.exit(f"{package['name']} is now {package['version']}: renew licences/, then TEXTS_FOR")
@@ -153,18 +174,25 @@ def licences(target: str) -> str:
 
 
 def windows_libraries() -> Iterator[Path]:
-    """Microsoft's C++ runtime from Visual Studio, which a computer may lack. DirectML, which the program also
-    loads, comes with Windows: Microsoft's terms for the copy cargo fetches do not go with the AGPL."""
+    """Use the VS 2022 redistributable covered by MSVC_TEXT. Windows supplies DirectML."""
     vswhere = Path(os.environ["PROGRAMFILES(X86)"]) / "Microsoft Visual Studio/Installer/vswhere.exe"
     found = subprocess.run(
-        [vswhere, "-latest", "-products", "*", "-property", "installationPath"],
+        [vswhere, "-version", "[17.0,18.0)", "-latest", "-products", "*", "-property", "installationPath"],
         check=True, capture_output=True, text=True,
     )
-    runtimes = sorted(Path(found.stdout.strip()).glob("VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT"))
-    if not runtimes:
-        sys.exit("Visual Studio has no C++ runtime to pass on")
-    for name in ("msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"):
-        yield runtimes[-1] / name
+    installation = found.stdout.strip()
+    if not installation:
+        sys.exit("Visual Studio 2022 not found")
+    redist = Path(installation) / "VC/Redist/MSVC"
+    runtimes = (
+        path for path in redist.glob("14.44.*/x64/Microsoft.VC143.CRT")
+        if path.parents[1].suffix[1:].isdecimal() and all((path / name).is_file() for name in MSVC_DLLS)
+    )
+    runtime = max(runtimes, key=lambda path: int(path.parents[1].suffix[1:]), default=None)
+    if runtime is None:
+        sys.exit("Visual Studio 2022 x64 runtime 14.44 missing. Check the runtime licence before upgrading.")
+    for name in MSVC_DLLS:
+        yield runtime / name
 
 
 def agpl() -> bytes:
