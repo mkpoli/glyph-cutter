@@ -139,11 +139,12 @@ pub fn label_zones(ink: &Gray, layout: &PageLayout, boxes: &[Rect]) -> Vec<&'sta
             let (x, y) = boxes[i].centre();
             let (col, row) = cell((x, y));
             let mut has_note = false;
+            let mut has_pair = false;
             let mut aligned = 0;
             for a in col - 1..=col + 1 {
                 for b in row - 1..=row + 1 {
                     for &j in cells.get(&(a, b)).into_iter().flatten() {
-                        if !matches!(seeds[&j], "table" | "commentary") {
+                        if seeds[&j] == "body" {
                             continue;
                         }
                         let (u, v) = boxes[j].centre();
@@ -151,13 +152,20 @@ pub fn label_zones(ink: &Gray, layout: &PageLayout, boxes: &[Rect]) -> Vec<&'sta
                         if seeds[&j] == "commentary" && dx < 1.6 && dy < 2.0 && boxes[j].w >= 0.5 * size {
                             has_note = true;
                         }
+                        if seeds[&j] == "nested_commentary"
+                            && (0.2..=0.7).contains(&dx)
+                            && dy < 0.5
+                            && boxes[i].h.max(boxes[j].h) <= 0.5 * size
+                        {
+                            has_pair = true;
+                        }
                         if seeds[&j] == "table" && dx.min(dy) < 0.35 && dx.max(dy) < 4.5 {
                             aligned += 1;
                         }
                     }
                 }
             }
-            if seeds[&i] == "nested_commentary" && !has_note {
+            if seeds[&i] == "nested_commentary" && !(has_note && has_pair) {
                 zones[i] = "commentary";
             } else if seeds[&i] == "body" && aligned >= 2 {
                 zones[i] = "table";

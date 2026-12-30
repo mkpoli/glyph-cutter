@@ -92,19 +92,27 @@ def label_zones(ink: np.ndarray, layout: PageLayout, boxes: Sequence[Box]) -> li
             x, y = boxes[i].centre
             col, row = int(x // span), int(y // span)
             has_note = False
+            has_pair = False
             aligned = 0
             for a in range(col - 1, col + 2):
                 for b in range(row - 1, row + 2):
                     for j in cells.get((a, b), ()):
-                        if seeds[j] not in ("table", "commentary"):
+                        if seeds[j] == "body":
                             continue
                         u, v = boxes[j].centre
                         dx, dy = abs(x - u) / size, abs(y - v) / size
                         if seeds[j] == "commentary" and dx < 1.6 and dy < 2 and boxes[j].w >= 0.5 * size:
                             has_note = True
+                        if (
+                            seeds[j] == "nested_commentary"
+                            and 0.2 <= dx <= 0.7
+                            and dy < 0.5
+                            and max(boxes[i].h, boxes[j].h) <= 0.5 * size
+                        ):
+                            has_pair = True
                         if seeds[j] == "table" and min(dx, dy) < 0.35 and max(dx, dy) < 4.5:
                             aligned += 1
-            if seeds[i] == "nested_commentary" and not has_note:
+            if seeds[i] == "nested_commentary" and not (has_note and has_pair):
                 zones[i] = "commentary"
             elif seeds[i] == "body" and aligned >= 2:
                 zones[i] = "table"
