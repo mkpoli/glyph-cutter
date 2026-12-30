@@ -21,6 +21,7 @@ For another system, such as a Mac with an Intel processor, use the [Python packa
 Windows:
 
 ```powershell
+.\glyph-cutter.exe cut --help
 .\glyph-cutter.exe fetch
 .\glyph-cutter.exe cut book.pdf --pages 1-3 --out crops
 ```
@@ -28,12 +29,13 @@ Windows:
 macOS and Linux:
 
 ```sh
+./glyph-cutter cut --help
 ./glyph-cutter fetch
 ./glyph-cutter cut book.pdf --pages 1-3 --out crops
 ```
 
-Without `--pages`, the whole book is cut. `cut --help` in place of `cut …` lists the options, and the
-[main README](https://github.com/mkpoli/glyph-cutter#readme) explains them and the files written.
+The first command lists the options. Without `--pages`, the program cuts the whole book.
+The [main README](https://github.com/mkpoli/glyph-cutter#readme) explains the options and output files.
 
 ## If the system stops the program
 
