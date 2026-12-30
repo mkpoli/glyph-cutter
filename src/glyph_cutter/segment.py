@@ -19,6 +19,7 @@ import math
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any
 
 import numpy as np
@@ -391,4 +392,45 @@ def ordered(pieces: Sequence[Piece], reading: str = "rtl") -> list[Piece]:
             columns[-1].append(piece)
         else:
             columns.append([piece])
-    return [piece for column in columns for piece in sorted(column, key=lambda piece: piece.box.y)]
+    breadth = statistics.median(piece.box.w for piece in pieces)
+    return [piece for column in columns for piece in _read_column(column, width, breadth)]
+
+
+def _read_column(column: list[Piece], size: float, breadth: float) -> list[Piece]:
+    """Follow parallel columns when offset characters have linked their centres."""
+    by_y = sorted(column, key=lambda piece: piece.box.y)
+    if len(column) < 4 or _centre(column[0].box) - _centre(column[-1].box) < breadth:
+        return by_y
+    # A single leaning column can span several widths. Look for repeated sideways
+    # jumps, limiting the influence of tall characters on horizontal distances.
+    scale = min(size, 1.25 * breadth)
+    jumps = sum(abs(_centre(a.box) - _centre(b.box)) > 0.75 * scale for a, b in pairwise(by_y))
+    if jumps < 2:
+        return by_y
+
+    tracks: list[list[Piece]] = []
+    centres: list[float] = []
+    for piece in by_y:
+        x = _centre(piece.box)
+        best = None
+        cost = math.inf
+        for i, centre in enumerate(centres):
+            distance = abs(x - centre)
+            if distance > 0.6 * scale:
+                continue
+            # Favour the continuing column when a short neighbouring note ends.
+            if piece.box.y - tracks[i][-1].box.y > 2 * size:
+                distance += 0.4 * scale
+            if distance < cost:
+                best, cost = i, distance
+        if best is None:
+            tracks.append([piece])
+            centres.append(x)
+        else:
+            tracks[best].append(piece)
+            centres[best] = 0.75 * x + 0.25 * centres[best]
+
+    if sum(len(track) > 1 for track in tracks) < 2:
+        return by_y
+    tracks.sort(key=lambda track: -statistics.median(_centre(piece.box) for piece in track))
+    return [piece for track in tracks for piece in track]

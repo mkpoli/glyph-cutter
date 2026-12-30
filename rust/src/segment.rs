@@ -423,11 +423,61 @@ pub fn ordered(mut pieces: Vec<Piece>, reading: Reading) -> Vec<Piece> {
     let width = median(&pieces.iter().map(|piece| piece.rect.w.max(piece.rect.h)).collect::<Vec<_>>());
     let centre = |piece: &Piece| piece.rect.centre().0;
     pieces.sort_by(|a, b| centre(b).total_cmp(&centre(a)));
-    // A column may drift a little without splitting in two.
+    let breadth = median(&pieces.iter().map(|piece| piece.rect.w).collect::<Vec<_>>());
+    for column in pieces.chunk_by_mut(|a, b| (centre(a) - centre(b)).abs() <= 0.5 * width) {
+        read_column(column, width, breadth);
+    }
     pieces
-        .chunk_by_mut(|a, b| (centre(a) - centre(b)).abs() <= 0.5 * width)
-        .for_each(|column| column.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y)));
-    pieces
+}
+
+/// Follow parallel columns when offset characters have linked their centres.
+fn read_column(column: &mut [Piece], size: f64, breadth: f64) {
+    let x = |p: &Piece| p.rect.centre().0;
+    let span = x(&column[0]) - x(&column[column.len() - 1]);
+    column.sort_by(|a, b| a.rect.y.total_cmp(&b.rect.y));
+    if column.len() < 4 || span < breadth {
+        return;
+    }
+    // Repeated sideways jumps distinguish parallel columns from a single leaning one.
+    let scale = size.min(1.25 * breadth);
+    let jumps = column.windows(2).filter(|pair| (x(&pair[0]) - x(&pair[1])).abs() > 0.75 * scale);
+    if jumps.take(2).count() < 2 {
+        return;
+    }
+
+    let mut tracks: Vec<(f64, Vec<usize>)> = Vec::new();
+    for (i, piece) in column.iter().enumerate() {
+        let near = tracks.iter_mut().filter(|(centre, _)| (x(piece) - *centre).abs() <= 0.6 * scale);
+        let best = min_by_key(near, |(centre, indices)| {
+            // Favour the continuing column when a short neighbouring note ends.
+            let gap = piece.rect.y - column[indices[indices.len() - 1]].rect.y;
+            (x(piece) - *centre).abs() + if gap > 2.0 * size { 0.4 * scale } else { 0.0 }
+        });
+        if let Some((centre, indices)) = best {
+            indices.push(i);
+            *centre = 0.75 * x(piece) + 0.25 * *centre;
+        } else {
+            tracks.push((x(piece), vec![i]));
+        }
+    }
+    if tracks.iter().filter(|(_, indices)| indices.len() > 1).count() < 2 {
+        return;
+    }
+    for (centre, indices) in &mut tracks {
+        *centre = median(&indices.iter().map(|&i| x(&column[i])).collect::<Vec<_>>());
+    }
+    tracks.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut destination = vec![0; column.len()];
+    for (to, from) in tracks.into_iter().flat_map(|(_, indices)| indices).enumerate() {
+        destination[from] = to;
+    }
+    for i in 0..column.len() {
+        while destination[i] != i {
+            let to = destination[i];
+            column.swap(i, to);
+            destination.swap(i, to);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -449,6 +499,47 @@ mod tests {
         assert_eq!(places(Reading::Rtl), [(105.0, 0.0), (100.0, 50.0), (0.0, 0.0), (2.0, 50.0)]);
         assert_eq!(places(Reading::Ltr), [(0.0, 0.0), (105.0, 0.0), (2.0, 50.0), (100.0, 50.0)]);
         assert_eq!(places(Reading::None), [(0.0, 0.0), (100.0, 50.0), (105.0, 0.0), (2.0, 50.0)]);
+    }
+
+    #[test]
+    fn rtl_separates_columns_linked_by_offset_characters() {
+        let pieces = vec![
+            piece(0.0, 0.0),
+            piece(27.0, 0.0),
+            piece(9.0, 20.0),
+            piece(19.0, 20.0),
+            piece(0.0, 40.0),
+            piece(27.0, 40.0),
+        ];
+        let result = ordered(pieces, Reading::Rtl);
+        let xs: Vec<_> = result.iter().map(|p| p.rect.x).collect();
+        assert_eq!(xs, [27.0, 19.0, 27.0, 0.0, 9.0, 0.0]);
+    }
+
+    #[test]
+    fn rtl_tracks_staggered_and_overlapping_columns() {
+        let leaning = |x: f64| (0..6).map(|i| piece(x + 8.0 * i as f64, 20.0 * i as f64)).collect::<Vec<_>>();
+        for (right, left) in [
+            (
+                vec![piece(27.0, 0.0), piece(18.0, 20.0), piece(27.0, 40.0)],
+                vec![piece(0.0, 0.0), piece(10.0, 20.0), piece(0.0, 40.0)],
+            ),
+            (
+                vec![piece(27.0, 0.0), piece(19.0, 40.0), piece(27.0, 80.0)],
+                vec![piece(0.0, 20.0), piece(9.0, 60.0), piece(0.0, 100.0)],
+            ),
+            (leaning(27.0), leaning(0.0)),
+        ] {
+            let expected = [right, left].concat();
+            assert_eq!(ordered(expected.iter().rev().cloned().collect(), Reading::Rtl), expected);
+        }
+    }
+
+    #[test]
+    fn rtl_keeps_a_single_sloping_column_together() {
+        let pieces = (0..6).rev().map(|i| piece(8.0 * i as f64, 20.0 * i as f64)).collect();
+        let result = ordered(pieces, Reading::Rtl);
+        assert!(result.is_sorted_by_key(|p| p.rect.y as i32));
     }
 
     #[test]
