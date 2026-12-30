@@ -210,8 +210,8 @@ def cut_book(
             if mode == "page":
                 if cutter.framing is None:
                     raise RuntimeError(f"no frame.json in {directory}")
-                page_layout = layout.analyze(image)
-                if use_layout:
+                page_layout = layout.analyze(image) if use_layout else None
+                if page_layout is not None:
                     pieces = segment.cut_inner_areas(
                         image,
                         detector,
@@ -243,6 +243,8 @@ def cut_book(
                     typer.echo(f"{page.source.name} p{page.number}: no characters found", err=True)
                     skipped += 1
                     continue
+                if page_layout is None:
+                    page_layout = layout.analyze(image)
                 zones = label_zones(ink_map(image), page_layout, [p.box for p in pieces])
                 for index, (piece, zone) in enumerate(zip(pieces, zones, strict=True), start=1):
                     crop_count += _write_piece(

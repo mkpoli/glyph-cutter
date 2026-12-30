@@ -602,15 +602,16 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
     let Models { detector, classifier, cutter, directory } = models;
     let framing =
         cutter.framing.as_ref().with_context(|| format!("no frame.json in {}", directory.display()))?;
-    let layout = layout::analyze(image, Profile::Auto);
-    let pieces = if mode.layout {
+    let analyze = || layout::analyze(image, Profile::Auto);
+    let layout = mode.layout.then(analyze);
+    let pieces = if let Some(layout) = &layout {
         let (sized, reading) = (mode.sized, mode.reading);
         at_once(segment::cut_inner_areas(
             image,
             detector,
             classifier,
             framing,
-            &layout,
+            layout,
             sized,
             reading,
             &mode.options,
@@ -620,8 +621,11 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
         segment::ordered(pieces, mode.reading)
     };
     let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
-    let zones =
-        if rects.is_empty() { Vec::new() } else { zones::label_zones(&ink::ink_map(image), &layout, &rects) };
+    let zones = if rects.is_empty() {
+        Vec::new()
+    } else {
+        zones::label_zones(&ink::ink_map(image), &layout.unwrap_or_else(analyze), &rects)
+    };
     writer.page(page, &rects, |at, file, square, side| {
         let piece = &pieces[at];
         let row = common_row("page", page, file, square, side);
