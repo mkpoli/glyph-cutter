@@ -168,22 +168,26 @@ def test_isolated_split_respects_a_confident_cursive_column():
             # Two parts win at zero margin. The column accepts the whole.
             return np.array([row["p"] for row in rows])
 
-    def cut_box(*, vertical=True, gap=False, style="cursive", probability=0.6, **options):
+    def cut_box(*, vertical=True, gap=0, style="cursive", probability=0.6, part=0.75, **options):
         pixels = np.full((100, 60), 255, dtype=np.uint8)
         pixels[10:90, 30:35] = 0
         pixels[10:20, 10:50] = pixels[80:90, 10:50] = 0
-        pixels[48:52, 10 : 50 if gap else 30] = 255
+        # Wider shoulders give the smoothed profile a unique minimum for a one-row gap.
+        pixels[[48, 52], 25:40] = 0
+        pixels[50 : 50 + gap, 10:50] = 255
         image = Image.fromarray(pixels if vertical else pixels.T)
         box = Box(10, 10, 40, 80) if vertical else Box(10, 10, 80, 40)
         found = segment.columns_of([Detection(box, 0.9)], image, style=style)
         for col in found:
             for span in col.work.spans:
-                span.features = {"p": probability if span.kind == "box" else 0.8}
+                span.features = {"p": probability if span.kind == "box" else part}
         return [p.kind for p in segment.pieces_of(found, Framing(), **options)]
 
     for vertical in (True, False):
         assert cut_box(vertical=vertical) == ["box"]
-        assert cut_box(vertical=vertical, gap=True) == ["part", "part"]
+        for gap in (1, 2, 4):
+            assert cut_box(vertical=vertical, gap=gap) == ["part", "part"]
+        assert cut_box(vertical=vertical, part=0.99) == ["part", "part"]
     assert cut_box(probability=0.49) == ["part", "part"]
     assert cut_box(style="kai") == ["part", "part"]
     assert cut_box(min_probability=0.7) == ["part", "part"]

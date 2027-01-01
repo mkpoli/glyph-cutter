@@ -212,12 +212,12 @@ fn choose(work: &Work, framing: &Logistic, margin: f64) -> Vec<(usize, f64)> {
         best[boundary] = best[boundary + 1] - if ink { 0.0 } else { DROP };
         for &index in &starts[boundary] {
             let span = &work.spans[index];
-            let p = framed[index].clamp(1e-6, 1.0 - 1e-6);
+            let p = framed[index];
             if !matches!(span.kind, Kind::Box | Kind::Part) && p < 0.5 {
                 continue;
             }
             let price = if span.kind == Kind::Box { 0.0 } else { margin };
-            let odds = (p / (1.0 - p)).ln() - price + best[span.end];
+            let odds = log_odds(p) - price + best[span.end];
             if odds > best[boundary] {
                 (best[boundary], taken[boundary]) = (odds, Some(index));
             }
@@ -235,6 +235,18 @@ fn choose(work: &Work, framing: &Logistic, margin: f64) -> Vec<(usize, f64)> {
         }
     }
     chosen
+}
+
+fn touching(parts: &[Piece], vertical: bool) -> bool {
+    parts.windows(2).any(|pair| {
+        let (a, b) = (pair[0].rect, pair[1].rect);
+        if vertical { a.y2() >= b.y } else { a.x2() >= b.x }
+    })
+}
+
+fn log_odds(probability: f64) -> f64 {
+    let p = probability.clamp(1e-6, 1.0 - 1e-6);
+    (p / (1.0 - p)).ln()
 }
 
 /// The boxes chosen in one column.
@@ -321,18 +333,26 @@ fn pieces_of(found: &[Column], framing: &Logistic, options: &Options) -> Vec<Pie
         let mut own = Vec::new();
         for piece in column_pieces(column, framing, column.margin(options)) {
             let single = piece.detections.first().filter(|_| piece.kind == Kind::Box);
-            let parts = single
-                .and_then(|index| alone.get(index))
-                .filter(|isolated| {
-                    // Do not waive the column margin to cut a confident cursive glyph through ink.
-                    !(column.style == Style::Cursive
-                        && column.margin(options) > 0.0
-                        && piece.probability >= least.max(0.5)
-                        && isolated.work.cells[0].valley > 0.0)
-                })
-                .map(|column| column_pieces(column, framing, column.margin(options)))
-                .unwrap_or_default();
-            if parts.len() > 1 { own.extend(parts) } else { own.push(piece) }
+            let Some(isolated) = single.and_then(|index| alone.get(index)) else {
+                own.push(piece);
+                continue;
+            };
+            let parts = column_pieces(isolated, framing, 0.0);
+            // Waive the margin for separated glyphs, including Kyujanggak entries.
+            // A whole below the floor cannot compete with the isolated split.
+            let margin = column.margin(options);
+            if parts.len() < 2
+                || (column.style == Style::Cursive
+                    && margin > 0.0
+                    && piece.probability >= least.max(0.5)
+                    && touching(&parts, isolated.work.frame.vertical)
+                    && parts.iter().map(|p| log_odds(p.probability) - margin).sum::<f64>()
+                        <= log_odds(piece.probability))
+            {
+                own.push(piece);
+            } else {
+                own.extend(parts);
+            }
         }
         pieces.extend(own.into_iter().filter(|piece| least <= 0.0 || piece.probability >= least));
     }
@@ -608,11 +628,20 @@ mod tests {
 
     #[test]
     fn isolated_split_respects_a_confident_cursive_column() {
-        let cut = |vertical: bool, gap: bool, style: Style, floor: f64, margin: Option<f64>| {
+        let cut = |vertical: bool,
+                   gap: usize,
+                   style: Style,
+                   floor: f64,
+                   margin: Option<f64>,
+                   bias: f64,
+                   gain: f64| {
             let mut page = Rgb::new(100, 100, [255; 3]);
             for y in 10..90 {
                 for x in 10..50 {
-                    if (!(20..80).contains(&y) || (30..35).contains(&x)) && !(gap && (48..52).contains(&y)) {
+                    let ink = !(20..80).contains(&y)
+                        || (30..35).contains(&x)
+                        || ([48, 52].contains(&y) && (25..40).contains(&x));
+                    if ink && !(50..50 + gap).contains(&y) {
                         let (u, v) = if vertical { (x, y) } else { (y, x) };
                         page.row_mut(v)[3 * u..3 * u + 3].fill(0);
                     }
@@ -620,9 +649,8 @@ mod tests {
             }
             let (w, h) = if vertical { (40., 80.) } else { (80., 40.) };
             let detection = Detection { rect: Rect::new(10., 10., w, h), score: 0.9 };
-            // Log odds of 0.4 for the whole and 1.4 per part prefer the isolated split.
             let model = Logistic::parse(&serde_json::json!({
-                "features": ["kind_part"], "mean": [0.0], "scale": [1.0], "weights": [1.0], "bias": 0.4,
+                "features": ["kind_part"], "mean": [0.0], "scale": [1.0], "weights": [gain], "bias": bias,
             }))
             .unwrap();
             let options = Options { style: Some(style), min_probability: Some(floor), margin };
@@ -632,12 +660,16 @@ mod tests {
         };
         let parts = [Kind::Part, Kind::Part];
         for vertical in [true, false] {
-            assert_eq!(cut(vertical, false, Style::Cursive, 0.2, None), [Kind::Box]);
-            assert_eq!(cut(vertical, true, Style::Cursive, 0.2, None), parts);
+            assert_eq!(cut(vertical, 0, Style::Cursive, 0.2, None, 0.4, 0.7), [Kind::Box]);
+            for gap in [1, 2, 4] {
+                assert_eq!(cut(vertical, gap, Style::Cursive, 0.2, None, 0.4, 0.7), parts);
+            }
+            assert_eq!(cut(vertical, 0, Style::Cursive, 0.2, None, 0.4, 4.2), parts);
         }
-        assert_eq!(cut(true, false, Style::Kai, 0., None), parts);
-        assert_eq!(cut(true, false, Style::Cursive, 0.7, None), parts);
-        assert_eq!(cut(true, false, Style::Cursive, 0.2, Some(0.)), parts);
+        assert_eq!(cut(true, 0, Style::Kai, 0., None, 0.4, 0.7), parts);
+        assert_eq!(cut(true, 0, Style::Cursive, 0.7, None, 0.4, 0.7), parts);
+        assert_eq!(cut(true, 0, Style::Cursive, 0.2, Some(0.), 0.4, 0.7), parts);
+        assert_eq!(cut(true, 0, Style::Cursive, 0.2, None, -0.1, 1.0), parts);
     }
 
     /// A classifier whose verdicts vary from sure to clueless with a crop's place and size.

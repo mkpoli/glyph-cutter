@@ -39,7 +39,9 @@ The framing model gives each candidate the probability that it frames one charac
 into the candidates whose odds multiply highest, with a cost for leaving a detection out. A candidate
 that is not a detector box must be more likely than not to frame a character, so a doubtful cut
 leaves the detector's box whole. A box the column leaves whole is then read alone by its shape, so
-two small characters in a box, or two side by side, are cut apart.
+two small characters in a box, or two side by side, can be cut apart. A visible gap lets the split
+compete without a margin. When the proposed parts touch in a cursive column, a whole box that
+reaches both 0.5 probability and the output floor keeps the column margin in that comparison.
 
 This is the same segmenter Glyph Atlas uses for the Kyujanggak registers and other pages without a
 transcription.
