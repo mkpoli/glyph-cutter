@@ -10,6 +10,7 @@ from typing import Annotated
 import typer
 
 from . import annotate, crop, headwords, layout, models, segment, transcript, typeset
+from .bounds import snap_boxes
 from .classify import Classifier
 from .cut import Cutter
 from .detect import Detector
@@ -245,13 +246,16 @@ def cut_book(
                     continue
                 if page_layout is None:
                     page_layout = layout.analyze(image)
-                zones = label_zones(ink_map(image), page_layout, [p.box for p in pieces])
-                for index, (piece, zone) in enumerate(zip(pieces, zones, strict=True), start=1):
+                boxes = [piece.box for piece in pieces]
+                zones = label_zones(ink_map(image), page_layout, boxes)
+                snapped = snap_boxes(ink_map(image, include_faint=True), boxes)
+                for index, (piece, box, zone) in enumerate(zip(pieces, snapped, zones, strict=True), start=1):
                     crop_count += _write_piece(
                         manifest,
                         image,
                         paper,
                         piece,
+                        box,
                         zone,
                         page,
                         page_dir,
@@ -403,6 +407,7 @@ def _write_piece(
     image,
     paper,
     piece: Piece,
+    box: Box,
     zone: str,
     page: Page,
     page_dir: Path,
@@ -413,7 +418,9 @@ def _write_piece(
     quality: int,
     out: Path,
 ) -> int:
-    square_image, square = crop.crop_square(image, piece.box, padding=padding, size=size, paper=paper)
+    square_image, square = crop.crop_square(
+        image, box, padding=padding, size=size, paper=paper, original=piece.box
+    )
     path = page_dir / f"{index:04d}.{crop.extension(format)}"
     crop.save_crop(square_image, path, format=format, quality=quality)
     manifest.add(
@@ -421,7 +428,7 @@ def _write_piece(
             "mode": "page",
             **_common_row(page, image, out, path, square, square_image.size),
             "index": index,
-            "box": [round(piece.box.x), round(piece.box.y), round(piece.box.w), round(piece.box.h)],
+            "box": list(box.rounded()),
             "probability": round(piece.probability, 6),
             "kind": piece.kind,
             "zone": zone,

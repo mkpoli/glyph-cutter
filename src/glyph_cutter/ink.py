@@ -19,7 +19,7 @@ GAP_RATIO = 0.7
 MERGE_RATIO = 1.6
 
 
-def ink_map(image) -> np.ndarray:
+def ink_map(image, *, include_faint: bool = False) -> np.ndarray:
     """Which pixels of a page are ink: darker than the paper around them by a margin the page sets."""
     import cv2
 
@@ -39,7 +39,9 @@ def ink_map(image) -> np.ndarray:
         if (scaled > 12).any()
         else (51, None)
     )
-    return scaled > max(51, threshold)
+    # Cropping needs lighter stroke edges than the mask used for segmentation.
+    cutoff = max(51, int(threshold))
+    return scaled > (cutoff * 4 // 5 if include_faint else cutoff)
 
 
 class Frame:
