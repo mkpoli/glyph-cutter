@@ -16,6 +16,7 @@ use crate::schema::{Detection, PageLayout, Rect};
 
 const WORK_MAX_SIDE: usize = 1000;
 const SPREAD_ASPECT: f64 = 1.08;
+const COLUMN_ASPECT: usize = 6;
 
 /// How `analyze` treats the frame of the image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -507,6 +508,19 @@ fn detect_plates(gray: &Gray) -> Vec<Rect> {
 pub fn analyze(image: &Rgb, profile: Profile) -> PageLayout {
     let (width, height) = (image.width, image.height);
     let frame = Rect::new(0.0, 0.0, width as f64, height as f64);
+    // On a single column, character strokes can span the width like horizontal frame rules.
+    if profile == Profile::Auto && height / COLUMN_ASPECT >= width {
+        return PageLayout {
+            page_size: (width, height),
+            page_box: frame,
+            inner_areas: vec![frame],
+            border_boxes: Vec::new(),
+            gutter_box: None,
+            is_spread: false,
+            has_border: false,
+            page_abstained: true,
+        };
+    }
     let (small, scale) = resize_for_layout(image);
     let inverse = 1.0 / scale;
     let to_page = |rect: &Rect| {
@@ -639,6 +653,33 @@ fn outline(canvas: &mut Rgb, corners: [f64; 4], [r, g, b]: [u8; 3], width: i64) 
             [x1 - step, y0, x1 - step, y1],
         ] {
             fill(canvas, line, [r, g, b, 255]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_keeps_an_isolated_column_intact() {
+        for height in [599, 600] {
+            let mut image = Rgb::new(100, height, [255; 3]);
+            for y in (10..height).step_by(100) {
+                let y = y as f64;
+                fill(&mut image, [6.0, y, 93.0, y + 5.0], [0, 0, 0, 255]);
+                fill(&mut image, [46.0, y, 52.0, y + 74.0], [0, 0, 0, 255]);
+            }
+            let layout = analyze(&image, Profile::Auto);
+            assert!(analyze(&image, Profile::FullFrame).has_border);
+            if height == 599 {
+                assert!(layout.has_border);
+                continue;
+            }
+            assert!(layout.page_abstained);
+            assert_eq!(layout.inner_areas, [Rect::new(0.0, 0.0, 100.0, 600.0)]);
+            assert!(!layout.has_border && layout.border_boxes.is_empty());
+            assert!(!layout.is_spread && layout.gutter_box.is_none());
         }
     }
 }

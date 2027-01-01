@@ -231,3 +231,20 @@ def test_full_frame_profile_skips_page_trim() -> None:
     assert res.page_abstained
     assert res.page_box == Box(0.0, 0.0, float(img.width), float(img.height))
     assert res.has_border
+
+
+def test_auto_keeps_an_isolated_column_intact() -> None:
+    # Long strokes in the first and last characters resemble the top and bottom of a frame.
+    image = Image.new("RGB", (100, 600), "white")
+    draw = ImageDraw.Draw(image)
+    for y in range(10, 600, 100):
+        draw.rectangle((6, y, 93, y + 5), fill="black")
+        draw.rectangle((46, y, 52, y + 74), fill="black")
+    frame = Box(0, 0, *image.size)
+    result = layout.analyze(image)
+    assert result.inner_areas == (frame,)
+    assert result.page_abstained and result.page_box == frame
+    assert not result.border_boxes and not result.has_border
+    assert not result.gutter_box and not result.is_spread
+    assert layout.analyze(image, profile="full-frame").has_border
+    assert layout.analyze(image.crop((0, 0, 100, 599))).has_border
