@@ -172,15 +172,18 @@ def test_paired_notes_fill_only_open_space(monkeypatch):
             body = [(Box(150, i * 110, 100, 100), 0.98) for i in range(6)]
             return body + [(Box(x, y, 45, 60), 0.7) for x in (10, 65) for y in (10, 90, 170, 250)]
 
-        boxes_sized = boxes
+        def boxes_with_scale(self, image):
+            return self.boxes(image), 1.0
 
         def boxes_resized(self, image, scale):
             self.calls.append((image.size, scale))
             # A new pair, overlap with the body, a duplicate and an isolated speck.
-            positions = [(10, 330), (65, 330), (120, 330), (10, 10), (5, 490)]
+            positions = [(10, 330), (65, 330), (120, 330), (10, 10), (5, 490), (60, 490), (225, 510)]
             return [(Box(x, y, 45, 60), 0.9) for x, y in positions]
 
     def read(detections, *_args, **_kwargs):
+        if len(detections) < 10:
+            assert _kwargs["style"] == "kai"
         return [Piece(d.box, "box", d.score, (i,)) for i, d in enumerate(detections)]
 
     monkeypatch.setattr(segment, "cut_page", read)
@@ -198,8 +201,12 @@ def test_paired_notes_fill_only_open_space(monkeypatch):
     both = run()
     assert detector.calls == [((316, 716), 2.0)]
     assert both[: len(first)] == first
-    assert [p.box for p in both[len(first) :]] == [Box(30, 360, 45, 60), Box(85, 360, 45, 60)]
-    assert [p.detections for p in both[len(first) :]] == [(14,), (15,)]
+    assert [p.box for p in both[len(first) :]] == [
+        Box(30, 360, 45, 60),
+        Box(85, 360, 45, 60),
+        Box(80, 520, 45, 60),
+    ]
+    assert [p.detections for p in both[len(first) :]] == [(14,), (15,), (19,)]
 
 
 def test_small_print_needs_repeated_pairs():
@@ -208,3 +215,44 @@ def test_small_print_needs_repeated_pairs():
     assert segment._mixed_width(body) is None
     assert segment._mixed_width(body + notes) is None
     assert segment._mixed_width(notes * 2) is None
+
+
+def test_note_dominated_print_rejects_tall_body_fragments():
+    body = [Piece(Box(150, i * 110, 100, 100), "box", 0.9) for i in range(4)]
+    notes = [Piece(Box(x, y, 45, 60), "box", 0.9) for x in (10, 65) for y in range(0, 800, 80)]
+    assert segment._mixed_width(body + notes) == 100
+    assert segment._mixed_width(body[:3] + notes) is None
+    halves = [Piece(Box(x, 900, 45, 90), "box", 0.9) for x in (10, 65)]
+    assert not segment._paired_notes(halves, 100)
+
+
+def test_mixed_print_already_detected_at_double_size(monkeypatch):
+    from PIL import Image
+
+    from glyph_cutter.detect import Detector
+    from glyph_cutter.schema import PageLayout
+
+    class DetectorLog(Detector):
+        def __init__(self):
+            self.calls = []
+
+        def boxes(self, image):
+            self.calls.append(image.width)
+            s = image.width / 400
+            body = [(Box(150 * s, i * 70 * s, 59 * s, 59 * s), 0.95) for i in range(6)]
+            return body + [
+                (Box(x * s, y * s, 20 * s, 20 * s), 0.9) for x in (10, 40) for y in (10, 50, 90, 130)
+            ]
+
+    detector = DetectorLog()
+    image = Image.new("RGB", (400, 500))
+    area = Box(0, 0, *image.size)
+    layout = PageLayout(image.size, area, (area,))
+
+    def read(detections, *_args, **_kwargs):
+        return [Piece(d.box, "box", d.score) for d in detections]
+
+    monkeypatch.setattr(segment, "cut_page", read)
+    pieces = segment.cut_inner_areas(image, detector, None, None, layout)
+    assert segment._mixed_width(pieces) == 59
+    assert detector.calls == [400, 800]

@@ -243,15 +243,20 @@ pub trait FindBoxes {
 
     /// The page's boxes, found enlarged when its writing is smaller than the detector knows.
     async fn boxes_sized(&mut self, page: &Rgb) -> Result<Vec<Detection>> {
+        Ok(self.boxes_with_scale(page).await?.0)
+    }
+
+    /// The usual sized result and its enlargement, to avoid repeating a detector pass.
+    async fn boxes_with_scale(&mut self, page: &Rgb) -> Result<(Vec<Detection>, f64)> {
         let own = self.boxes(page).await?;
         let scale = enlargement(own.iter().map(|found| found.rect));
         if scale == 1.0 {
-            return Ok(own);
+            return Ok((own, scale));
         }
         let found = self.boxes_resized(page, scale).await?;
         let mut kept = joined(&own, found);
         by_score(&mut kept);
-        Ok(kept)
+        Ok((kept, scale))
     }
 
     /// Only detections at this scale, mapped back to the original image.

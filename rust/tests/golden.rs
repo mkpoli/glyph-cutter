@@ -115,7 +115,12 @@ impl FindBoxes for Recorded {
         Ok(own.map(|found| Detection { rect: shifted(found.rect), ..*found }).collect())
     }
 
-    async fn boxes_sized(&mut self, image: &Rgb) -> Result<Vec<Detection>> {
+    async fn boxes_with_scale(&mut self, image: &Rgb) -> Result<(Vec<Detection>, f64)> {
+        Ok((self.boxes(image).await?, 1.0))
+    }
+
+    async fn boxes_resized(&mut self, image: &Rgb, scale: f64) -> Result<Vec<Detection>> {
+        assert_eq!(scale, 2.0);
         self.boxes(image).await
     }
 }

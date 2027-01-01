@@ -346,10 +346,14 @@ class Detector:
 
     def boxes_sized(self, image: Image.Image | str | Path) -> list[tuple[Box, float]]:
         """The page's boxes, found enlarged when its writing is smaller than the detector knows."""
-        page = open_page(image)
+        return self.boxes_with_scale(open_page(image))[0]
+
+    def boxes_with_scale(self, page: Image.Image) -> tuple[list[tuple[Box, float]], float]:
+        """The usual sized result and its enlargement, to avoid repeating a detector pass."""
         own = self.boxes(page)
         scale = enlargement([box for box, _ in own])
-        return own if scale == 1.0 else self.boxes_at(page, scale, own=own)
+        found = own if scale == 1.0 else self.boxes_at(page, scale, own=own)
+        return found, scale
 
     def boxes_at(
         self,
@@ -378,8 +382,8 @@ class Detector:
 
     def boxes_resized(self, page: Image.Image, scale: float) -> list[tuple[Box, float]]:
         """Only the detections at this scale, mapped back to the original image."""
-        if scale <= 0:
-            raise ValueError(f"a scale must be positive, got {scale}")
+        if not math.isfinite(scale) or scale <= 0:
+            raise ValueError(f"a scale must be finite and positive, got {scale}")
         resized = page.resize(
             (round(page.width * scale), round(page.height * scale)), Image.Resampling.LANCZOS
         )

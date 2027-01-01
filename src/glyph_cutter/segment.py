@@ -280,7 +280,9 @@ def _paired_notes(pieces: Sequence[Piece], width: float) -> set[int]:
     small = [
         (p.box.centre[1], p.box.centre[0], p.box.w, i)
         for i, p in enumerate(pieces)
-        if 0.25 * width <= p.box.w <= 0.8 * width and 0.3 * width <= p.box.h <= 1.1 * width
+        if 0.25 * width <= p.box.w <= 0.8 * width
+        and 0.3 * width <= p.box.h <= 1.1 * width
+        and p.box.h < 2 * p.box.w  # reject tall fragments of a body glyph
     ]
     small.sort()
     paired: set[int] = set()
@@ -300,7 +302,11 @@ def _mixed_width(pieces: Sequence[Piece]) -> float | None:
     if len(pieces) < 10 or detect_style(pieces) != "kai":
         return None
     # Notes can outnumber body text and pull the median down to the note size.
-    width = float(np.percentile([p.box.w for p in pieces], 80))
+    widths = [p.box.w for p in pieces]
+    width = float(np.percentile(widths, 80))
+    if width < SMALL:
+        # On a note-heavy leaf, require at least four larger boxes to establish body size.
+        width = min(float(np.percentile(widths, 90)), sorted(widths)[-4])
     if width >= SMALL and len(_paired_notes(pieces, width)) >= max(8, 0.1 * len(pieces)):
         return width
     return None
@@ -340,7 +346,7 @@ def cut_inner_areas(
     roughly 30-40% fewer tiles.
     """
 
-    def read(detections: list[Detection]) -> list[Piece]:
+    def read(detections: list[Detection], script: str) -> list[Piece]:
         return cut_page(
             detections,
             image,
@@ -349,7 +355,7 @@ def cut_inner_areas(
             refiner=refiner,
             margin=margin,
             min_probability=min_probability,
-            style=style,
+            style=script,
         )
 
     ordered_inners = sorted(
@@ -365,15 +371,20 @@ def cut_inner_areas(
         if x1 <= x0 + 4 or y1 <= y0 + 4:
             continue
         crop_img = image.crop((x0, y0, x1, y1))
-        found = detector.boxes_sized(crop_img) if sized else detector.boxes(crop_img)
+        if sized:
+            found, scale = detector.boxes_with_scale(crop_img)
+        else:
+            found, scale = detector.boxes(crop_img), 1.0
         inner_dets = _inside(found, inner, x0, y0)
         if not inner_dets:
             continue
-        area_pieces = read(inner_dets)
-        if sized and style != "cursive" and (width := _mixed_width(area_pieces)) is not None:
+        area_pieces = read(inner_dets, style)
+        # Keep the established print style even when the enlarged reading is sparse.
+        probe = sized and scale < 2.0 and style in ("auto", "kai")
+        if probe and (width := _mixed_width(area_pieces)) is not None:
             enlarged = _inside(detector.boxes_resized(crop_img, 2.0), inner, x0, y0)
             if enlarged:
-                _fill_notes(area_pieces, read(enlarged), width, inner, len(inner_dets))
+                _fill_notes(area_pieces, read(enlarged, "kai"), width, inner, len(inner_dets))
         pieces.extend(ordered(area_pieces, reading))
     return pieces
 

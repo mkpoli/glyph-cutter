@@ -364,7 +364,10 @@ fn paired_notes(pieces: &[Piece], width: f64) -> Vec<bool> {
     let mut small = Vec::new();
     for (i, p) in pieces.iter().enumerate() {
         let r = p.rect;
-        if (0.25 * width..=0.8 * width).contains(&r.w) && (0.3 * width..=1.1 * width).contains(&r.h) {
+        if (0.25 * width..=0.8 * width).contains(&r.w)
+            && (0.3 * width..=1.1 * width).contains(&r.h)
+            && r.h < 2.0 * r.w
+        {
             let (x, y) = r.centre();
             small.push((y, x, r.w, i));
         }
@@ -392,7 +395,13 @@ fn mixed_width(pieces: &[Piece]) -> Option<f64> {
         return None;
     }
     // Notes can outnumber body text and pull the median down to the note size.
-    let width = percentile_f64(&pieces.iter().map(|p| p.rect.w).collect::<Vec<_>>(), 80.0);
+    let mut widths: Vec<_> = pieces.iter().map(|p| p.rect.w).collect();
+    let mut width = percentile_f64(&widths, 80.0);
+    if width < SMALL {
+        // Require at least four larger boxes to establish body size on a note-heavy leaf.
+        widths.sort_by(|a, b| b.total_cmp(a));
+        width = percentile_f64(&widths, 90.0).min(widths[3]);
+    }
     if width < SMALL {
         return None;
     }
@@ -447,7 +456,8 @@ pub async fn cut_inner_areas(
             continue;
         }
         let crop = image.crop(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
-        let found = if sized { detector.boxes_sized(&crop).await? } else { detector.boxes(&crop).await? };
+        let (found, scale) =
+            if sized { detector.boxes_with_scale(&crop).await? } else { (detector.boxes(&crop).await?, 1.0) };
         let inside = |found: Vec<Detection>| -> Vec<Detection> {
             found
                 .into_iter()
@@ -467,13 +477,13 @@ pub async fn cut_inner_areas(
         }
         let ink = ink.get_or_insert_with(|| PageInk::new(ink_map(image)));
         let mut own = cut_on_ink(&detections, image, ink, classifier, framing, options).await?;
-        if sized && options.style != Some(Style::Cursive) {
-            if let Some(width) = mixed_width(&own) {
-                let second = inside(detector.boxes_resized(&crop, 2.0).await?);
-                if !second.is_empty() {
-                    let extra = cut_on_ink(&second, image, ink, classifier, framing, options).await?;
-                    fill_notes(&mut own, extra, width, &area, detections.len());
-                }
+        let probe = sized && scale < 2.0 && matches!(options.style, None | Some(Style::Kai));
+        if probe && let Some(width) = mixed_width(&own) {
+            let second = inside(detector.boxes_resized(&crop, 2.0).await?);
+            if !second.is_empty() {
+                let print = Options { style: Some(Style::Kai), ..*options };
+                let extra = cut_on_ink(&second, image, ink, classifier, framing, &print).await?;
+                fill_notes(&mut own, extra, width, &area, detections.len());
             }
         }
         pieces.extend(ordered(own, reading));
@@ -616,6 +626,25 @@ mod tests {
         assert_eq!(own[14].rect, note(10.0, 330.0).rect);
         assert_eq!(own[15].rect, note(65.0, 330.0).rect);
         assert_eq!(own[15].detections, [15]);
+    }
+
+    #[test]
+    fn dominant_notes_need_four_body_boxes_and_exclude_tall_halves() {
+        let mut own = Vec::new();
+        for x in [10.0, 65.0] {
+            for i in 0..10 {
+                let y = i as f64 * 80.0;
+                own.push(Piece { rect: Rect::new(x, y, 45.0, 60.0), ..piece(x, y) });
+            }
+        }
+        for i in 0..4 {
+            assert_eq!(mixed_width(&own), None);
+            let y = i as f64 * 110.0;
+            own.push(Piece { rect: Rect::new(150.0, y, 100.0, 100.0), ..piece(150.0, y) });
+        }
+        assert_eq!(mixed_width(&own), Some(100.0));
+        let halves = [10.0, 65.0].map(|x| Piece { rect: Rect::new(x, 900.0, 45.0, 90.0), ..piece(x, 900.0) });
+        assert_eq!(paired_notes(&halves, 100.0), [false, false]);
     }
 
     #[test]

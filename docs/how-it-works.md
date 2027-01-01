@@ -31,12 +31,14 @@ characters about 50 to 120 px a side best.
 
 For untranscribed pages with automatic sizing and layout, a leaf with regular print and
 repeated paired notes gets a second reading at twice the original resolution. The 80th
-percentile of character widths estimates the body width even when notes dominate. At least
+percentile estimates body width. If it falls below 50 pixels, the 90th percentile can
+establish body size when at least four characters support that width. At least
 eight characters and 10% of the leaf’s characters must belong to small side-by-side pairs.
 
 The second reading contributes only paired characters that fit entirely in the text area
-and touch no existing character’s interior. Both readings use the same framing options.
-This costs extra detector tiles and classifier work on mixed leaves. Use `--no-sized` to
+and touch no existing character’s interior. The second reading uses regular print with
+the configured margin and probability floor. A leaf already detected at 2× skips this pass.
+This costs extra detector tiles and classifier work on mixed leaves. Use the CLI option `--no-sized` to
 disable enlargement.
 
 ## Cut a page without a transcription

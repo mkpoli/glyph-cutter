@@ -118,7 +118,12 @@ class Detector:
                     ]
         raise ValueError("the crop is not of this page")
 
-    boxes_sized = boxes
+    def boxes_with_scale(self, image):
+        return self.boxes(image), 1.0
+
+    def boxes_resized(self, image, scale):
+        assert scale == 2.0
+        return self.boxes(image)
 
 
 class Classifier:
