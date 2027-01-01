@@ -323,6 +323,13 @@ fn pieces_of(found: &[Column], framing: &Logistic, options: &Options) -> Vec<Pie
             let single = piece.detections.first().filter(|_| piece.kind == Kind::Box);
             let parts = single
                 .and_then(|index| alone.get(index))
+                .filter(|isolated| {
+                    // Do not waive the column margin to cut a confident cursive glyph through ink.
+                    !(column.style == Style::Cursive
+                        && column.margin(options) > 0.0
+                        && piece.probability >= least.max(0.5)
+                        && isolated.work.cells[0].valley > 0.0)
+                })
                 .map(|column| column_pieces(column, framing, column.margin(options)))
                 .unwrap_or_default();
             if parts.len() > 1 { own.extend(parts) } else { own.push(piece) }
@@ -597,6 +604,40 @@ mod tests {
         let rects =
             [(0.0, 0.0), (100.0, 5.0), (3.0, 40.0), (98.0, 45.0)].map(|(x, y)| Rect::new(x, y, 20.0, 20.0));
         assert_eq!(chain(&rects, 20.0), [vec![0, 2], vec![1, 3]]);
+    }
+
+    #[test]
+    fn isolated_split_respects_a_confident_cursive_column() {
+        let cut = |vertical: bool, gap: bool, style: Style, floor: f64, margin: Option<f64>| {
+            let mut page = Rgb::new(100, 100, [255; 3]);
+            for y in 10..90 {
+                for x in 10..50 {
+                    if (!(20..80).contains(&y) || (30..35).contains(&x)) && !(gap && (48..52).contains(&y)) {
+                        let (u, v) = if vertical { (x, y) } else { (y, x) };
+                        page.row_mut(v)[3 * u..3 * u + 3].fill(0);
+                    }
+                }
+            }
+            let (w, h) = if vertical { (40., 80.) } else { (80., 40.) };
+            let detection = Detection { rect: Rect::new(10., 10., w, h), score: 0.9 };
+            // Log odds of 0.4 for the whole and 1.4 per part prefer the isolated split.
+            let model = Logistic::parse(&serde_json::json!({
+                "features": ["kind_part"], "mean": [0.0], "scale": [1.0], "weights": [1.0], "bias": 0.4,
+            }))
+            .unwrap();
+            let options = Options { style: Some(style), min_probability: Some(floor), margin };
+            let mut reader = Erratic(vec!["a".into(), "b".into()], 0);
+            let pieces = at_once(cut_page(&[detection], &page, &mut reader, &model, &options)).unwrap();
+            pieces.into_iter().map(|p| p.kind).collect::<Vec<_>>()
+        };
+        let parts = [Kind::Part, Kind::Part];
+        for vertical in [true, false] {
+            assert_eq!(cut(vertical, false, Style::Cursive, 0.2, None), [Kind::Box]);
+            assert_eq!(cut(vertical, true, Style::Cursive, 0.2, None), parts);
+        }
+        assert_eq!(cut(true, false, Style::Kai, 0., None), parts);
+        assert_eq!(cut(true, false, Style::Cursive, 0.7, None), parts);
+        assert_eq!(cut(true, false, Style::Cursive, 0.2, Some(0.)), parts);
     }
 
     /// A classifier whose verdicts vary from sure to clueless with a crop's place and size.

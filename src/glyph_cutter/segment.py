@@ -342,9 +342,16 @@ def pieces_of(
         col_pieces: list[Piece] = []
         for piece in _pieces(column, framing, eff_margin):
             own = alone.get(piece.detections[0]) if piece.kind == "box" and piece.detections else None
-            # An `alone-*` box already passed the aspect-ratio gate (`extent >= TALL[0] * breadth`),
-            # so split it without the column-level margin penalty to preserve multi-char splits on
-            # out-of-domain scripts (e.g. Kyujanggak land registers).
+            # Reading a slender glyph alone waives the column margin. Do not cut through
+            # ink when the cursive column already found a plausible whole character.
+            if (
+                own is not None
+                and column.style == "cursive"
+                and eff_margin > 0
+                and piece.probability >= max(0.5, eff_min_prob)
+                and own.work.cells[0].valley > 0
+            ):
+                own = None
             parts = _pieces(own, framing, 0.0) if own is not None else []
             col_pieces += parts if len(parts) > 1 else [piece]
         if eff_min_prob > 0:
