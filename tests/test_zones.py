@@ -84,3 +84,65 @@ def test_one_narrow_run_inside_paired_notes_is_not_a_second_level():
         np.zeros((300, 300), bool), PageLayout((300, 300), page, (page,)), body + notes + narrow
     )
     assert labels[-2:] == ["commentary"] * 2
+
+
+def test_missing_companion_column_requires_ink_beside_the_run():
+    page = Box(0, 0, 300, 300)
+    layout = PageLayout((300, 300), page, (page,))
+    body = [Box(220, y, 30, 30) for y in range(20, 260, 30)]
+    narrow = [Box(80, y, 18, 20) for y in range(60, 180, 30)]
+    ink = np.zeros((300, 300), bool)
+    for b in body + narrow:
+        ink[b.y : b.y2, b.x : b.x2] = True
+    assert label_zones(ink, layout, body + narrow) == ["body"] * 12
+    ruled = ink.copy()
+    ruled[:, 65:67] = True
+    assert label_zones(ruled, layout, body + narrow) == ["body"] * 12
+    for b in narrow:
+        ink[b.y : b.y2, 60:74] = True
+    assert label_zones(ink, layout, body + narrow) == ["body"] * 8 + ["commentary"] * 4
+
+
+def test_side_note_touching_a_rule_needs_an_aligned_margin_character():
+    page = Box(0, 0, 200, 200)
+    rule = Box(35, 10, 5, 180)
+    layout = PageLayout((200, 200), page, (Box(40, 10, 150, 180),), border_boxes=(rule,))
+    note = Box(23, 60, 17, 22)
+    above = Box(23, 35, 12, 20)
+    ink = np.zeros((200, 200), bool)
+    assert label_zones(ink, layout, [note]) == ["border"]
+    assert label_zones(ink, layout, [note, above, rule]) == ["marginalia", "marginalia", "border"]
+
+
+def test_grid_support_ends_at_adjacent_tightly_set_prose():
+    page = Box(0, 0, 240, 240)
+    layout = PageLayout((240, 240), page, (page,))
+    grid = [Box(x, y, 10, 10) for x in range(40, 140, 20) for y in range(40, 140, 20)]
+    grid.remove(Box(60, 40, 10, 10))
+    grid.remove(Box(40, 60, 10, 10))
+    body = [Box(140, y, 10, 10) for y in range(20, 160, 10)]
+    ink = np.zeros((240, 240), bool)
+    labels = ["table"] * len(grid) + ["body"] * len(body)
+    boxes = grid + body
+    assert label_zones(ink, layout, boxes) == labels
+    assert label_zones(ink, layout, boxes[::-1]) == labels[::-1]
+
+
+def test_clean_caption_above_a_drawing():
+    page = Box(0, 0, 200, 200)
+    layout = PageLayout((200, 200), page, (page,))
+    ink = np.zeros((200, 200), bool)
+    ink[70:130, 30:170] = True
+    ink[40:50, 90:100] = True
+    boxes = [Box(90, 40, 10, 10), Box(90, 90, 10, 10)]
+    assert label_zones(ink, layout, boxes) == ["body", "illustration"]
+
+
+def test_small_pair_needs_repeated_vertical_support_and_a_larger_run_to_be_nested():
+    page = Box(0, 0, 240, 240)
+    layout = PageLayout((240, 240), page, (page,))
+    body = [Box(180, y, 30, 30) for y in range(20, 200, 30)]
+    fragments = [Box(x, y, 10, 10) for x in (60, 72) for y in (60, 96)]
+    assert label_zones(np.zeros((240, 240), bool), layout, body + fragments) == ["body"] * 10
+    paired = [Box(x, y, 10, 10) for x in (60, 72) for y in (60, 73)]
+    assert label_zones(np.zeros((240, 240), bool), layout, body + paired) == ["body"] * 6 + ["commentary"] * 4
