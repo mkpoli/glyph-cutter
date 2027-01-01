@@ -16,13 +16,16 @@ await init()
 const page = new Page(width, height, rgba)            // a canvas's pixels
 page.areas()                                          // text areas, without a model
 const cut = JSON.parse(await page.cut(detect, classify, frame, 3429, 128, true))
-// cut.boxes: [{ box: [x, y, w, h], probability, kind }]
-const crop = page.crop(x, y, w, h, 0.08, 384, page.paper())
+// cut.boxes: [{ box: [x, y, w, h], probability, kind, original }]
+const { box: [x, y, w, h], original } = cut.boxes[0]
+const crop = page.crop(x, y, w, h, 0.08, 384, page.paper(), original && Int32Array.from(original))
 page.free()
 ```
 
 `detect(input, count)` and `classify(input, count)` run `detector.onnx` on `[count, 3, 1024, 1024]` and
 `classifier.onnx` on `[count, 3, 128, 128]`, and promise a list of `{ name, dims, data }`. `frame` is the text of
 `frame.json`.
+
+For a trimmed box, `original` holds the input rectangle. Pass it to `page.crop` to retain one pixel of faint stroke edges inside that rectangle and fill the remaining padding with paper. Unchanged boxes have `original: null`.
 
 The code is under the MIT licence. The model weights are CC BY-SA 4.0: a page that uses them names them.

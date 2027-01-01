@@ -4,6 +4,7 @@ pub use anyhow::{Error, Result};
 
 #[cfg(feature = "native")]
 pub mod annotate;
+pub mod bounds;
 pub mod classify;
 #[cfg(feature = "native")]
 pub mod cli;

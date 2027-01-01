@@ -9,12 +9,14 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 
+use crate::bounds::snap_boxes;
 use crate::classify::Classifier;
 use crate::codec::{self, Format};
 use crate::crop::{self, Manifest};
 use crate::cut::Cutter;
 use crate::detect::{Detector, FindBoxes};
 use crate::headwords::{HeadwordDetector, Order};
+use crate::ink::crop_ink;
 use crate::json::{dumps, dumps_indented};
 use crate::layout::{self, Profile};
 use crate::num::round_digits;
@@ -402,12 +404,20 @@ impl Writer {
         &mut self,
         page: &Page,
         rects: &[Rect],
+        original: impl Fn(usize) -> Option<Rect> + Sync,
         row: impl Fn(usize, String, crop::Square, usize) -> Value,
     ) -> Result<()> {
         let paper = crop::paper_colour(&page.image);
         let folder = format!("crops/{}/p{:04}", page.source_id, page.number);
         let write = |at: usize| -> Result<(String, crop::Square, usize)> {
-            let (cut, square) = crop::crop_square(&page.image, &rects[at], self.padding, self.size, paper);
+            let (cut, square) = crop::crop_square_with_clip(
+                &page.image,
+                &rects[at],
+                self.padding,
+                self.size,
+                paper,
+                original(at),
+            );
             let file = format!("{folder}/{:04}.{}", at + 1, self.format.extension());
             crop::save_crop(&cut, &self.out.join(&file), self.format, self.quality)?;
             Ok((file, square, cut.width))
@@ -536,10 +546,15 @@ fn cut(args: &CutArgs) -> Result<()> {
             (None, _) => {
                 let lines = transcript::for_page(&records, &page.source, &page.source_id, page.number);
                 let rects = typeset::cut_typeset_page(&page.image, &lines, &[]);
-                writer.page(&page, &rects, |at, file, square, side| {
-                    let row = common_row("typeset", &page, file, square, side);
-                    extended(row, json!({"index": at + 1, "box": rects[at].rounded()}))
-                })?;
+                writer.page(
+                    &page,
+                    &rects,
+                    |_| None,
+                    |at, file, square, side| {
+                        let row = common_row("typeset", &page, file, square, side);
+                        extended(row, json!({"index": at + 1, "box": rects[at].rounded()}))
+                    },
+                )?;
                 if lines.is_empty() { "no line boxes" } else { "no characters found" }
             }
         };
@@ -620,20 +635,26 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
         segment::ordered(pieces, mode.reading)
     };
     let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
-    writer.page(page, &rects, |at, file, square, side| {
-        let piece = &pieces[at];
-        let row = common_row("page", page, file, square, side);
-        extended(
-            row,
-            json!({
-                "index": at + 1,
-                "box": piece.rect.rounded(),
-                "probability": round_digits(piece.probability, 6),
-                "kind": piece.kind.name(),
-                "detections": piece.detections,
-            }),
-        )
-    })
+    let rects = if rects.is_empty() { rects } else { snap_boxes(&crop_ink(image), &rects) };
+    writer.page(
+        page,
+        &rects,
+        |at| Some(pieces[at].rect),
+        |at, file, square, side| {
+            let piece = &pieces[at];
+            let row = common_row("page", page, file, square, side);
+            extended(
+                row,
+                json!({
+                    "index": at + 1,
+                    "box": rects[at].rounded(),
+                    "probability": round_digits(piece.probability, 6),
+                    "kind": piece.kind.name(),
+                    "detections": piece.detections,
+                }),
+            )
+        },
+    )
 }
 
 fn cut_lines(
@@ -654,23 +675,28 @@ fn cut_lines(
         .filter_map(|(line, placement)| Some((line, placement, placement.placed?)))
         .collect();
     let rects: Vec<Rect> = placed.iter().map(|(_, _, (rect, _))| *rect).collect();
-    writer.page(page, &rects, |at, file, square, side| {
-        let (line, placement, (rect, kind)) = placed[at];
-        let row = common_row("lines", page, file, square, side);
-        extended(
-            row,
-            json!({
-                "index": at + 1,
-                "line": line.id,
-                "seq": line.seq,
-                "text": placement.token.text,
-                "box": rect.rounded(),
-                "kind": kind.name(),
-                "accepted": placement.accepted,
-                "probability": round_digits(placement.probability, 6),
-            }),
-        )
-    })
+    writer.page(
+        page,
+        &rects,
+        |_| None,
+        |at, file, square, side| {
+            let (line, placement, (rect, kind)) = placed[at];
+            let row = common_row("lines", page, file, square, side);
+            extended(
+                row,
+                json!({
+                    "index": at + 1,
+                    "line": line.id,
+                    "seq": line.seq,
+                    "text": placement.token.text,
+                    "box": rect.rounded(),
+                    "kind": kind.name(),
+                    "accepted": placement.accepted,
+                    "probability": round_digits(placement.probability, 6),
+                }),
+            )
+        },
+    )
 }
 
 fn layout(args: &LayoutArgs) -> Result<()> {
@@ -750,19 +776,24 @@ fn headwords(args: &HeadwordArgs) -> Result<()> {
         pages += 1;
         let found = detector.detect(&page.image, order)?;
         let rects: Vec<Rect> = found.iter().map(|found| found.rect).collect();
-        writer.page(&page, &rects, |at, file, square, _| {
-            json!({
-                "source": page.source.display().to_string(),
-                "source_id": page.source_id,
-                "page": page.number,
-                "index": at + 1,
-                "box": rects[at].rounded(),
-                "square": [square.x, square.y, square.side as i64, square.side as i64],
-                "page_size": [page.image.width, page.image.height],
-                "score": round_digits(found[at].score, 4),
-                "crop": file,
-            })
-        })
+        writer.page(
+            &page,
+            &rects,
+            |_| None,
+            |at, file, square, _| {
+                json!({
+                    "source": page.source.display().to_string(),
+                    "source_id": page.source_id,
+                    "page": page.number,
+                    "index": at + 1,
+                    "box": rects[at].rounded(),
+                    "square": [square.x, square.y, square.side as i64, square.side as i64],
+                    "page_size": [page.image.width, page.image.height],
+                    "score": round_digits(found[at].score, 4),
+                    "crop": file,
+                })
+            },
+        )
     });
     let seconds = round_digits(started.elapsed().as_secs_f64(), 2);
     let Writer { out, manifest, crops, .. } = writer;

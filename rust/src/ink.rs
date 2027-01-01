@@ -14,6 +14,15 @@ const MERGE_RATIO: f64 = 1.6;
 
 /// Which pixels of a page are ink (1): darker than the paper around them by a margin the page sets.
 pub fn ink_map(image: &Rgb) -> Gray {
+    thresholded(image, false)
+}
+
+/// Include lighter stroke edges when trimming the final character crops.
+pub fn crop_ink(image: &Rgb) -> Gray {
+    thresholded(image, true)
+}
+
+fn thresholded(image: &Rgb, include_faint: bool) -> Gray {
     let grey = image.to_gray();
     let (w, h) = (grey.width, grey.height);
     let scale = (w.min(h) / 400).max(1);
@@ -29,6 +38,7 @@ pub fn ink_map(image: &Rgb) -> Gray {
     }
     let histogram = Histogram::of(darker.data.iter().copied().filter(|&value| value > 12));
     let threshold = if histogram.count > 0 { cv::otsu(&histogram).max(51.0) } else { 51.0 } as u8;
+    let threshold = if include_faint { (threshold as u16 * 4 / 5) as u8 } else { threshold };
     for value in &mut darker.data {
         *value = (*value > threshold) as u8;
     }
