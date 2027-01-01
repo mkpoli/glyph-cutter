@@ -157,3 +157,54 @@ def test_rtl_orders_leaning_columns_of_unequal_length():
             for i in range(count)
         ]
         assert segment.ordered(expected[::-1]) == expected
+
+
+def test_paired_notes_fill_only_open_space(monkeypatch):
+    from PIL import Image
+
+    from glyph_cutter.schema import PageLayout
+
+    class Print:
+        def __init__(self):
+            self.calls = []
+
+        def boxes(self, image):
+            body = [(Box(150, i * 110, 100, 100), 0.98) for i in range(6)]
+            return body + [(Box(x, y, 45, 60), 0.7) for x in (10, 65) for y in (10, 90, 170, 250)]
+
+        boxes_sized = boxes
+
+        def boxes_resized(self, image, scale):
+            self.calls.append((image.size, scale))
+            # A new pair, overlap with the body, a duplicate and an isolated speck.
+            positions = [(10, 330), (65, 330), (120, 330), (10, 10), (5, 490)]
+            return [(Box(x, y, 45, 60), 0.9) for x, y in positions]
+
+    def read(detections, *_args, **_kwargs):
+        return [Piece(d.box, "box", d.score, (i,)) for i, d in enumerate(detections)]
+
+    monkeypatch.setattr(segment, "cut_page", read)
+    detector = Print()
+    image = Image.new("RGB", (400, 800))
+    area = Box(28, 38, 300, 700)
+    layout = PageLayout(image.size, area, (area,))
+
+    def run(**kwargs):
+        return segment.cut_inner_areas(image, detector, None, None, layout, reading="none", **kwargs)
+
+    first = run(sized=False)
+    assert run(style="cursive") == first
+    assert detector.calls == []
+    both = run()
+    assert detector.calls == [((316, 716), 2.0)]
+    assert both[: len(first)] == first
+    assert [p.box for p in both[len(first) :]] == [Box(30, 360, 45, 60), Box(85, 360, 45, 60)]
+    assert [p.detections for p in both[len(first) :]] == [(14,), (15,)]
+
+
+def test_small_print_needs_repeated_pairs():
+    body = [Piece(Box(100, i * 100, 100, 90), "box", 0.9) for i in range(10)]
+    notes = [Piece(Box(5, i * 60, 45, 56), "box", 0.9) for i in range(8)]
+    assert segment._mixed_width(body) is None
+    assert segment._mixed_width(body + notes) is None
+    assert segment._mixed_width(notes * 2) is None

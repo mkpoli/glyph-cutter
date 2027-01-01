@@ -29,6 +29,16 @@ share of the page's typical ink, which drops boxes on show-through, stains and b
 whose median box is under 50 px a side is detected again enlarged, because the detector knows
 characters about 50 to 120 px a side best.
 
+For untranscribed pages with automatic sizing and layout, a leaf with regular print and
+repeated paired notes gets a second reading at twice the original resolution. The 80th
+percentile of character widths estimates the body width even when notes dominate. At least
+eight characters and 10% of the leaf’s characters must belong to small side-by-side pairs.
+
+The second reading contributes only paired characters that fit entirely in the text area
+and touch no existing character’s interior. Both readings use the same framing options.
+This costs extra detector tiles and classifier work on mixed leaves. Use `--no-sized` to
+disable enlargement.
+
 ## Cut a page without a transcription
 
 The page's detections are chained into columns, and a column into *cells*: a detection, the parts of

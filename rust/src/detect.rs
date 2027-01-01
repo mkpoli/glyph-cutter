@@ -37,7 +37,7 @@ const PART: f64 = 0.7;
 const MEETS: f64 = 0.3;
 /// The character size the detector knows best, and the size under which a page is enlarged.
 const KNOWN: f64 = 81.0;
-const SMALL: f64 = 50.0;
+pub(crate) const SMALL: f64 = 50.0;
 const MOST: f64 = 2.0;
 const LARGE: f64 = 118.0;
 /// An enlarged box over this many separate boxes of the plain page is a block of text.
@@ -248,9 +248,20 @@ pub trait FindBoxes {
         if scale == 1.0 {
             return Ok(own);
         }
+        let found = self.boxes_resized(page, scale).await?;
+        let mut kept = joined(&own, found);
+        by_score(&mut kept);
+        Ok(kept)
+    }
+
+    /// Only detections at this scale, mapped back to the original image.
+    async fn boxes_resized(&mut self, page: &Rgb, scale: f64) -> Result<Vec<Detection>> {
+        if !scale.is_finite() || scale <= 0.0 {
+            bail!("expected a positive scale");
+        }
         let side = |length: usize| round_even(length as f64 * scale) as usize;
         let enlarged = page.resize(side(page.width), side(page.height), Filter::Lanczos);
-        let found = self
+        Ok(self
             .boxes(&enlarged)
             .await?
             .into_iter()
@@ -259,10 +270,7 @@ pub trait FindBoxes {
                 let corners = [x, y, found.rect.x2(), found.rect.y2()].map(|v| v / scale);
                 Some(Detection { rect: to_rect(corners, page)?, ..found })
             })
-            .collect();
-        let mut kept = joined(&own, found);
-        by_score(&mut kept);
-        Ok(kept)
+            .collect())
     }
 }
 

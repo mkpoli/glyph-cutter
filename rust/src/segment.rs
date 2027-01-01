@@ -15,9 +15,9 @@ use anyhow::Result;
 
 use crate::classify::Classify;
 use crate::cut::{self, Logistic, Reader, Work};
-use crate::detect::FindBoxes;
+use crate::detect::{FindBoxes, SMALL};
 use crate::ink::{PageInk, TALL, ink_map};
-use crate::num::{median, min_by_key, std_f64};
+use crate::num::{median, min_by_key, percentile_f64, std_f64};
 use crate::raster::Rgb;
 use crate::schema::{Detection, Kind, PageLayout, Piece, Rect};
 
@@ -359,6 +359,64 @@ async fn cut_on_ink(
     Ok(pieces_of(&found, framing, options))
 }
 
+/// Small side-by-side characters sharing a row within one body column.
+fn paired_notes(pieces: &[Piece], width: f64) -> Vec<bool> {
+    let mut small = Vec::new();
+    for (i, p) in pieces.iter().enumerate() {
+        let r = p.rect;
+        if (0.25 * width..=0.8 * width).contains(&r.w) && (0.3 * width..=1.1 * width).contains(&r.h) {
+            let (x, y) = r.centre();
+            small.push((y, x, r.w, i));
+        }
+    }
+    small.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut paired = vec![false; pieces.len()];
+    for (n, &(y, x, w, i)) in small.iter().enumerate() {
+        for &(other_y, other_x, other_w, j) in &small[n + 1..] {
+            if other_y - y > 0.3 * width {
+                break;
+            }
+            let dx = (other_x - x).abs();
+            if dx >= 0.4 * width.max(w + other_w) && dx <= 0.85 * width {
+                paired[i] = true;
+                paired[j] = true;
+            }
+        }
+    }
+    paired
+}
+
+/// Estimate body width only where paired notes recur in regular print.
+fn mixed_width(pieces: &[Piece]) -> Option<f64> {
+    if shape_spread(pieces.iter().map(|p| p.rect), 10)? >= KAI_SPREAD {
+        return None;
+    }
+    // Notes can outnumber body text and pull the median down to the note size.
+    let width = percentile_f64(&pieces.iter().map(|p| p.rect.w).collect::<Vec<_>>(), 80.0);
+    if width < SMALL {
+        return None;
+    }
+    let paired = paired_notes(pieces, width).into_iter().filter(|&b| b).count();
+    (paired >= 8 && paired * 10 >= pieces.len()).then_some(width)
+}
+
+/// Append only non-overlapping notes so the ink snap of every original stays intact.
+fn fill_notes(pieces: &mut Vec<Piece>, enlarged: Vec<Piece>, width: f64, area: &Rect, offset: usize) {
+    let paired = paired_notes(&enlarged, width);
+    for (mut part, keep) in enlarged.into_iter().zip(paired) {
+        if !keep || part.rect.intersection(area) < part.rect.area() {
+            continue;
+        }
+        if pieces.iter().any(|p| p.rect.intersection(&part.rect) > 0.0) {
+            continue;
+        }
+        for index in &mut part.detections {
+            *index += offset;
+        }
+        pieces.push(part);
+    }
+}
+
 /// Detects and cuts characters inside each inner text area of a page's layout.
 ///
 /// Cropping to the area first keeps the detector's thresholds clear of scanner beds, borders and blank
@@ -390,22 +448,34 @@ pub async fn cut_inner_areas(
         }
         let crop = image.crop(x0 as usize, y0 as usize, x1 as usize, y1 as usize);
         let found = if sized { detector.boxes_sized(&crop).await? } else { detector.boxes(&crop).await? };
-        let detections: Vec<Detection> = found
-            .into_iter()
-            .map(|found| {
-                let Rect { x, y, w, h } = found.rect;
-                Detection { rect: Rect::new(x + x0 as f64, y + y0 as f64, w, h), ..found }
-            })
-            .filter(|found| {
-                let size = found.rect.area();
-                size > 0.0 && found.rect.intersection(&area) / size >= 0.5
-            })
-            .collect();
+        let inside = |found: Vec<Detection>| -> Vec<Detection> {
+            found
+                .into_iter()
+                .map(|found| {
+                    let Rect { x, y, w, h } = found.rect;
+                    Detection { rect: Rect::new(x + x0 as f64, y + y0 as f64, w, h), ..found }
+                })
+                .filter(|found| {
+                    let size = found.rect.area();
+                    size > 0.0 && found.rect.intersection(&area) / size >= 0.5
+                })
+                .collect()
+        };
+        let detections = inside(found);
         if detections.is_empty() {
             continue;
         }
         let ink = ink.get_or_insert_with(|| PageInk::new(ink_map(image)));
-        let own = cut_on_ink(&detections, image, ink, classifier, framing, options).await?;
+        let mut own = cut_on_ink(&detections, image, ink, classifier, framing, options).await?;
+        if sized && options.style != Some(Style::Cursive) {
+            if let Some(width) = mixed_width(&own) {
+                let second = inside(detector.boxes_resized(&crop, 2.0).await?);
+                if !second.is_empty() {
+                    let extra = cut_on_ink(&second, image, ink, classifier, framing, options).await?;
+                    fill_notes(&mut own, extra, width, &area, detections.len());
+                }
+            }
+        }
         pieces.extend(ordered(own, reading));
     }
     Ok(pieces)
@@ -514,6 +584,38 @@ mod tests {
 
     fn piece(x: f64, y: f64) -> Piece {
         Piece { rect: Rect::new(x, y, 20.0, 20.0), kind: Kind::Box, probability: 1.0, detections: vec![] }
+    }
+
+    #[test]
+    fn paired_notes_fill_only_open_space() {
+        let note = |x, y| Piece { rect: Rect::new(x, y, 45.0, 60.0), detections: vec![1], ..piece(x, y) };
+        let mut own = Vec::new();
+        for i in 0..6 {
+            let y = i as f64 * 110.0;
+            own.push(Piece { rect: Rect::new(150.0, y, 100.0, 100.0), ..piece(150.0, y) });
+        }
+        for x in [10.0, 65.0] {
+            assert_eq!(mixed_width(&own), None);
+            for y in [10.0, 90.0, 170.0, 250.0] {
+                own.push(note(x, y));
+            }
+        }
+        let width = mixed_width(&own).unwrap();
+        assert_eq!(width, 100.0);
+        let extra = vec![
+            note(10.0, 330.0),
+            note(65.0, 330.0),
+            note(120.0, 330.0),
+            note(10.0, 10.0),
+            note(5.0, 490.0),
+        ];
+        let first = own.clone();
+        fill_notes(&mut own, extra, width, &Rect::new(0.0, 0.0, 300.0, 700.0), 14);
+        assert_eq!(&own[..14], first.as_slice());
+        assert_eq!(own.len(), 16);
+        assert_eq!(own[14].rect, note(10.0, 330.0).rect);
+        assert_eq!(own[15].rect, note(65.0, 330.0).rect);
+        assert_eq!(own[15].detections, [15]);
     }
 
     #[test]

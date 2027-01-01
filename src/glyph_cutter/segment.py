@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from . import cut
+from .detect import SMALL
 from .ink import TALL, ink_map
 from .schema import Box, Detection, Line, PageLayout, Piece
 
@@ -47,7 +48,7 @@ STYLE_DEFAULTS: dict[str, tuple[float, float, int]] = {
 }
 
 
-def detect_style(detections: Sequence[Detection]) -> str:
+def detect_style(detections: Sequence[Detection | Piece]) -> str:
     """Classify a page's script regularity as `'kai'` (regular/grid) or `'cursive'` (kuzushiji)."""
     log_ar = [
         math.log(det.box.h / det.box.w)
@@ -265,6 +266,59 @@ def cut_page(
     return pieces_of(found, framing, margin=margin, min_probability=min_probability)
 
 
+def _inside(found: Sequence[tuple[Box, float]], inner: Box, x0: int, y0: int) -> list[Detection]:
+    result = []
+    for box, score in found:
+        mapped = Box(box.x + x0, box.y + y0, box.w, box.h)
+        if mapped.area > 0 and mapped.intersection(inner) >= 0.5 * mapped.area:
+            result.append(Detection(mapped, float(score)))
+    return result
+
+
+def _paired_notes(pieces: Sequence[Piece], width: float) -> set[int]:
+    """Small side-by-side characters sharing a row within one body column."""
+    small = [
+        (p.box.centre[1], p.box.centre[0], p.box.w, i)
+        for i, p in enumerate(pieces)
+        if 0.25 * width <= p.box.w <= 0.8 * width and 0.3 * width <= p.box.h <= 1.1 * width
+    ]
+    small.sort()
+    paired: set[int] = set()
+    for n, (y, x, w, i) in enumerate(small):
+        for k in range(n + 1, len(small)):
+            other_y, other_x, other_w, j = small[k]
+            if other_y - y > 0.3 * width:
+                break
+            # Allow a little overlap, but reject two boxes on the same glyph.
+            if 0.4 * max(width, w + other_w) <= abs(other_x - x) <= 0.85 * width:
+                paired.update((i, j))
+    return paired
+
+
+def _mixed_width(pieces: Sequence[Piece]) -> float | None:
+    """Estimate body width only where paired notes recur in regular print."""
+    if len(pieces) < 10 or detect_style(pieces) != "kai":
+        return None
+    # Notes can outnumber body text and pull the median down to the note size.
+    width = float(np.percentile([p.box.w for p in pieces], 80))
+    if width >= SMALL and len(_paired_notes(pieces, width)) >= max(8, 0.1 * len(pieces)):
+        return width
+    return None
+
+
+def _fill_notes(pieces: list[Piece], enlarged: Sequence[Piece], width: float, area: Box, offset: int) -> None:
+    """Append only non-overlapping notes so the ink snap of every original stays intact."""
+    paired = _paired_notes(enlarged, width)
+    for i, part in enumerate(enlarged):
+        box = part.box
+        if i not in paired or box.intersection(area) < box.area:
+            continue
+        if any(box.intersection(p.box) > 0 for p in pieces):
+            continue
+        indices = tuple(offset + j for j in part.detections)
+        pieces.append(Piece(box, part.kind, part.probability, indices))
+
+
 def cut_inner_areas(
     image,
     detector,
@@ -285,6 +339,19 @@ def cut_inner_areas(
     clean of outside-book scanner beds, woodblock borders and blank opposite leaves, and runs
     roughly 30-40% fewer tiles.
     """
+
+    def read(detections: list[Detection]) -> list[Piece]:
+        return cut_page(
+            detections,
+            image,
+            classifier,
+            framing,
+            refiner=refiner,
+            margin=margin,
+            min_probability=min_probability,
+            style=style,
+        )
+
     ordered_inners = sorted(
         page_layout.inner_areas,
         key=lambda box: -box.x if reading == "rtl" else box.x,
@@ -299,26 +366,14 @@ def cut_inner_areas(
             continue
         crop_img = image.crop((x0, y0, x1, y1))
         found = detector.boxes_sized(crop_img) if sized else detector.boxes(crop_img)
-        detections = [
-            Detection(Box(box.x + x0, box.y + y0, box.w, box.h), float(score)) for box, score in found
-        ]
-        inner_dets = [
-            det
-            for det in detections
-            if det.box.area > 0 and det.box.intersection(inner) / det.box.area >= 0.5
-        ]
+        inner_dets = _inside(found, inner, x0, y0)
         if not inner_dets:
             continue
-        area_pieces = cut_page(
-            inner_dets,
-            image,
-            classifier,
-            framing,
-            refiner=refiner,
-            margin=margin,
-            min_probability=min_probability,
-            style=style,
-        )
+        area_pieces = read(inner_dets)
+        if sized and style != "cursive" and (width := _mixed_width(area_pieces)) is not None:
+            enlarged = _inside(detector.boxes_resized(crop_img, 2.0), inner, x0, y0)
+            if enlarged:
+                _fill_notes(area_pieces, read(enlarged), width, inner, len(inner_dets))
         pieces.extend(ordered(area_pieces, reading))
     return pieces
 

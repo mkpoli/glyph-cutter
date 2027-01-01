@@ -87,3 +87,10 @@ def test_inked_drops_a_box_with_no_ink():
     assert detect.inked(page, [Box(10, 10, 20, 20)], share=0.4) == [False]
     page.paste((0, 0, 0), (42, 42, 48, 58))
     assert detect.inked(page, [Box(10, 10, 20, 20), Box(40, 40, 20, 20)], share=0.4) == [False, True]
+
+
+def test_double_scale_maps_corners_without_native_detections():
+    outputs = [np.array([[[101, 202, 303, 500, 0.9]]], dtype=np.float32)]
+    detector = detect.Detector("unused", session=Stub(outputs), ink=0.0)
+    page = Image.new("RGB", (512, 512), "white")
+    assert detector.boxes_resized(page, 2.0)[0][0] == Box(50, 101, 102, 149)

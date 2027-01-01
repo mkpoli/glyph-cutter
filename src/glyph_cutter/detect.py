@@ -364,19 +364,22 @@ class Detector:
             raise ValueError(f"a scale must be positive, got {scale} and {tuple(fill)}")
         page = open_page(image)
         own = self.boxes(page) if own is None else own
-        kept = list(own) if scale == 1.0 else self._joined(own, self._resized(page, scale))
+        kept = list(own) if scale == 1.0 else self._joined(own, self.boxes_resized(page, scale))
         for other in fill:
             standing = [box for box, _ in kept]
             kept += [
                 (box, score)
-                for box, score in (own if other == 1.0 else self._resized(page, other))
+                for box, score in (own if other == 1.0 else self.boxes_resized(page, other))
                 if sum(_meet(box, held) for held in standing) < CLEAR * box.w * box.h
                 and not any(_share(held, box) >= PART for held in standing)
             ]
         kept.sort(key=lambda pair: (-pair[1], pair[0].y, pair[0].x, pair[0].h, pair[0].w))
         return kept
 
-    def _resized(self, page: Image.Image, scale: float) -> list[tuple[Box, float]]:
+    def boxes_resized(self, page: Image.Image, scale: float) -> list[tuple[Box, float]]:
+        """Only the detections at this scale, mapped back to the original image."""
+        if scale <= 0:
+            raise ValueError(f"a scale must be positive, got {scale}")
         resized = page.resize(
             (round(page.width * scale), round(page.height * scale)), Image.Resampling.LANCZOS
         )
