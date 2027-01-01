@@ -19,7 +19,8 @@ into three tiers:
 
 Automatic layout treats an image at least six times as tall as it is wide as a cropped column.
 It uses the full image for detection because long character strokes can resemble frame rules at
-that width. Use the `full-frame` API profile to detect borders on a narrow leaf.
+that width. Library callers can request `full-frame` to detect borders on a narrow leaf while
+retaining the scanner bed.
 
 Pass `--no-layout` to `glyph-cutter cut` to disable this stage, or run `glyph-cutter layout` to
 inspect the detected zones and render debug overlays.

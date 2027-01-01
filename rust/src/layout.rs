@@ -21,7 +21,7 @@ const COLUMN_ASPECT: usize = 6;
 /// How `analyze` treats the frame of the image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Profile {
-    /// Detect the outside-book rim, gutter and borders.
+    /// Preserve tall columns (height >= 6 widths), otherwise find the rim, gutter and borders.
     #[default]
     Auto,
     /// Take the whole image as the page, and still detect gutter and borders.
@@ -663,23 +663,25 @@ mod tests {
 
     #[test]
     fn auto_keeps_an_isolated_column_intact() {
-        for height in [599, 600] {
-            let mut image = Rgb::new(100, height, [255; 3]);
-            for y in (10..height).step_by(100) {
-                let y = y as f64;
-                fill(&mut image, [6.0, y, 93.0, y + 5.0], [0, 0, 0, 255]);
-                fill(&mut image, [46.0, y, 52.0, y + 74.0], [0, 0, 0, 255]);
-            }
-            let layout = analyze(&image, Profile::Auto);
-            assert!(analyze(&image, Profile::FullFrame).has_border);
-            if height == 599 {
-                assert!(layout.has_border);
-                continue;
-            }
-            assert!(layout.page_abstained);
-            assert_eq!(layout.inner_areas, [Rect::new(0.0, 0.0, 100.0, 600.0)]);
-            assert!(!layout.has_border && layout.border_boxes.is_empty());
-            assert!(!layout.is_spread && layout.gutter_box.is_none());
+        let mut image = Rgb::new(100, 600, [255; 3]);
+        for y in (10..600).step_by(100) {
+            let y = y as f64;
+            fill(&mut image, [6.0, y, 93.0, y + 5.0], [0, 0, 0, 255]);
+            fill(&mut image, [46.0, y, 52.0, y + 74.0], [0, 0, 0, 255]);
+        }
+        let layout = analyze(&image, Profile::Auto);
+        assert!(layout.page_abstained);
+        assert_eq!(layout.page_box, Rect::new(0.0, 0.0, 100.0, 600.0));
+        assert_eq!(layout.inner_areas, [layout.page_box]);
+        assert!(layout.contains_box(&Rect::new(6.0, 510.0, 88.0, 75.0), 0.5));
+        assert!(!layout.has_border && layout.border_boxes.is_empty());
+        assert!(!layout.is_spread && layout.gutter_box.is_none());
+
+        // A real frame remains detectable under an explicit profile or below the aspect threshold.
+        for (height, profile) in [(600, Profile::FullFrame), (599, Profile::Auto)] {
+            let mut framed = Rgb::new(100, height, [255; 3]);
+            outline(&mut framed, [10.0, 80.0, 90.0, 520.0], [0, 0, 0], 4);
+            assert!(analyze(&framed, profile).has_border);
         }
     }
 }

@@ -540,7 +540,7 @@ def analyze(image: Image.Image, *, profile: str = "auto") -> PageLayout:
     """Analyze a scanned book image into outside-book, page, book-border, gutter and inner areas.
 
     `profile` selects the page-detection mode:
-    - `"auto"`: detect outside-book rim, gutter and kyokaku borders automatically.
+    - `"auto"`: preserve tall columns (height >= 6 widths), otherwise find rim, gutter and borders.
     - `"full-frame"`: treat the entire image as `page_box` while still detecting gutter and borders.
     - `"plates"`: treat the entire image as a modern white page and detect photographic plates as inner areas.
     """

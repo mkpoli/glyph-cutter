@@ -245,6 +245,11 @@ def test_auto_keeps_an_isolated_column_intact() -> None:
     assert result.inner_areas == (frame,)
     assert result.page_abstained and result.page_box == frame
     assert not result.border_boxes and not result.has_border
-    assert not result.gutter_box and not result.is_spread
+    assert result.gutter_box is None and not result.is_spread
+    assert result.contains_box(Box(6, 510, 88, 75))
+
+    # A real frame remains detectable under an explicit profile or below the aspect threshold.
+    image = Image.new("RGB", (100, 600), "white")
+    ImageDraw.Draw(image).rectangle((10, 80, 90, 520), outline="black", width=4)
     assert layout.analyze(image, profile="full-frame").has_border
     assert layout.analyze(image.crop((0, 0, 100, 599))).has_border
