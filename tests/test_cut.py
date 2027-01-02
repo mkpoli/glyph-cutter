@@ -192,3 +192,18 @@ def test_isolated_split_respects_a_confident_cursive_column():
     assert cut_box(style="kai") == ["part", "part"]
     assert cut_box(min_probability=0.7) == ["part", "part"]
     assert cut_box(margin=0) == ["part", "part"]
+
+
+def test_nested_stroke_in_a_strip_does_not_set_the_floor_for_whole_cells():
+    from PIL import Image
+
+    from glyph_cutter import segment
+    from glyph_cutter.schema import Box, Detection
+
+    boxes = [Detection(Box(4, 24 * i, 20, 20), 0.8) for i in range(10)]
+    boxes.append(Detection(Box(4, 0, 2, 20), 0.1))
+    assert segment.detect_style(boxes) == "cursive"
+    strip = Image.new("RGB", (30, 250), "white")
+    assert segment.columns_of(boxes, strip)[0].regular_size == 20
+    assert segment.columns_of(boxes, strip, style="cursive")[0].regular_size is None
+    assert segment.columns_of(boxes, strip.resize((90, 250)))[0].regular_size is None

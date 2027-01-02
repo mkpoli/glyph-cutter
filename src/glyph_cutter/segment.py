@@ -26,6 +26,7 @@ import numpy as np
 
 from . import cut
 from .ink import TALL, ink_map
+from .layout import COLUMN_ASPECT
 from .schema import Box, Detection, Line, PageLayout, Piece
 
 MARGIN = 0.5
@@ -49,11 +50,7 @@ STYLE_DEFAULTS: dict[str, tuple[float, float, int]] = {
 
 def detect_style(detections: Sequence[Detection]) -> str:
     """Classify a page's script regularity as `'kai'` (regular/grid) or `'cursive'` (kuzushiji)."""
-    log_ar = [
-        math.log(det.box.h / det.box.w)
-        for det in detections
-        if det.box.w > 0 and det.box.h > 0
-    ]
+    log_ar = [math.log(det.box.h / det.box.w) for det in detections if det.box.w > 0 and det.box.h > 0]
     if len(log_ar) < 10:
         return "cursive"
     return "kai" if float(np.std(log_ar)) < KAI_AR_STD else "cursive"
@@ -77,11 +74,7 @@ def detect_column_style(
     """
     if page_style == "kai":
         return "kai"
-    log_ar = [
-        math.log(det.box.h / det.box.w)
-        for det in detections
-        if det.box.w > 0 and det.box.h > 0
-    ]
+    log_ar = [math.log(det.box.h / det.box.w) for det in detections if det.box.w > 0 and det.box.h > 0]
     if len(log_ar) < min_boxes:
         return page_style
     return "kai" if float(np.std(log_ar)) < kai_ar_std else page_style
@@ -95,6 +88,7 @@ class Column:
     members: list[int]
     held: dict[int, list[int]]
     style: str = "cursive"
+    regular_size: float | None = None
 
 
 def columns(boxes: Sequence[Box], size: float) -> list[list[Box]]:
@@ -130,6 +124,15 @@ def columns_of(
     position = {id(box): index for index, box in enumerate(boxes)}
     size = statistics.median(max(box.w, box.h) for box in boxes)
     page_style = detect_style(detections) if style == "auto" else style
+    # A nested stroke can dominate a single column's shape spread. Check
+    # regularity on the outer boxes before discarding a full cell. Leave
+    # splits, joins and the user's probability floor alone.
+    regular_size = None
+    if style == "auto" and page_style == "cursive" and image.height >= COLUMN_ASPECT * image.width:
+        held_indices = {i for group in cut.nested(detections).values() for i in group}
+        sample = [d for i, d in enumerate(detections) if i not in held_indices]
+        if detect_style(sample) == "kai":
+            regular_size = statistics.median(max(d.box.w, d.box.h) for d in sample)
     found: list[Column] = []
     member_style: dict[int, str] = {}
     for number, group in enumerate(columns(boxes, size)):
@@ -152,6 +155,8 @@ def columns_of(
                 style=col_style,
             )
         )
+    for column in found:
+        column.regular_size = regular_size
     inside = {index for column in found for held in column.held.values() for index in held}
     for index, box in enumerate(boxes):
         if index in inside:
@@ -364,13 +369,23 @@ def pieces_of(
                 and eff_margin > 0
                 and piece.probability >= max(0.5, eff_min_prob)
                 and _touching(parts, own.work.frame.vertical)
-                and sum(_log_odds(p.probability) - eff_margin for p in parts)
-                <= _log_odds(piece.probability)
+                and sum(_log_odds(p.probability) - eff_margin for p in parts) <= _log_odds(piece.probability)
             ):
                 parts = []
             col_pieces += parts if len(parts) > 1 else [piece]
         if eff_min_prob > 0:
-            col_pieces = [piece for piece in col_pieces if piece.probability >= eff_min_prob]
+            size = column.regular_size if min_probability is None else None
+            col_pieces = [
+                p
+                for p in col_pieces
+                if p.probability >= eff_min_prob
+                or (
+                    size is not None
+                    and p.kind == "box"
+                    and p.probability >= eff_min_prob / 10
+                    and all(size / TALL[0] <= side <= size * TALL[0] for side in (p.box.w, p.box.h))
+                )
+            ]
         pieces.extend(col_pieces)
     return pieces
 
