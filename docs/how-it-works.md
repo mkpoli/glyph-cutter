@@ -22,6 +22,12 @@ It uses the full image for detection because long character strokes can resemble
 that width. Library callers can request `full-frame` to detect borders on a narrow leaf while
 retaining the scanner bed.
 
+Within such strips, a nested stroke can make regular print look cursive. When the outer detections
+alone look regular, whole boxes near the median cell size use a tenth of the automatic probability
+floor. An explicit floor still applies. If adjacent strokes interlock, the cutter follows a stepped
+paper gap only where the strokes continue into their respective cells. Each crop masks the corner
+occupied by its neighbour. A continuous ink bridge leaves both crops alone.
+
 Pass `--no-layout` to `glyph-cutter cut` to disable this stage, or run `glyph-cutter layout` to
 inspect the detected zones and render debug overlays.
 

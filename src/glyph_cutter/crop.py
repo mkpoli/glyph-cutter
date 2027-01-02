@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -44,6 +45,7 @@ def crop_square(
     size: int = 384,
     paper: tuple[int, int, int] | None = None,
     original: Box | None = None,
+    corners: Sequence[Box] = (),
 ) -> tuple[Image.Image, Box]:
     """A square crop about `box`, filled with paper where the square reaches past the page."""
     square = square_box(box, image.width, image.height, padding)
@@ -66,6 +68,9 @@ def crop_square(
             source.crop((src_left, src_top, src_right, src_bottom)),
             (src_left - left, src_top - top),
         )
+    for corner in corners:
+        x, y, w, h = corner.rounded()
+        canvas.paste(colour, (x - left, y - top, x + w - left, y + h - top))
     if size > 0 and (side != size):
         canvas = canvas.resize((size, size), Image.Resampling.LANCZOS)
     return canvas, Box(left, top, side, side)

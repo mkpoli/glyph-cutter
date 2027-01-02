@@ -63,6 +63,19 @@ pub fn crop_square_with_clip(
     paper: [u8; 3],
     original: Option<Rect>,
 ) -> (Rgb, Square) {
+    crop_square_with_corners(image, rect, padding, size, paper, original, &[])
+}
+
+/// Keep the full tips of interlocking strokes on either side of a paper path.
+pub fn crop_square_with_corners(
+    image: &Rgb,
+    rect: &Rect,
+    padding: f64,
+    size: usize,
+    paper: [u8; 3],
+    original: Option<Rect>,
+    corners: &[Rect],
+) -> (Rgb, Square) {
     let square = square_box(rect, image.width, image.height, padding);
     let (x, y) = (square.x.floor() as i64, square.y.floor() as i64);
     let side = (square.w.ceil() as usize).max(1);
@@ -83,6 +96,16 @@ pub fn crop_square_with_clip(
         }
     } else {
         canvas.paste_from(image, x, y);
+    }
+    for corner in corners {
+        let [u, v, w, h] = corner.rounded();
+        let col = |at: i64| (at - x).clamp(0, side as i64) as usize;
+        let (left, right) = (col(u), col(u + w));
+        if left < right {
+            for row in (v - y).max(0)..(v + h - y).min(side as i64) {
+                canvas.row_mut(row as usize)[left * 3..right * 3].as_chunks_mut::<3>().0.fill(paper);
+            }
+        }
     }
     if size > 0 && side != size {
         canvas = canvas.resize(size, size, Filter::Lanczos);

@@ -16,7 +16,7 @@ use crate::schema::{Detection, PageLayout, Rect};
 
 const WORK_MAX_SIDE: usize = 1000;
 const SPREAD_ASPECT: f64 = 1.08;
-const COLUMN_ASPECT: usize = 6;
+pub(crate) const COLUMN_ASPECT: usize = 6;
 
 /// How `analyze` treats the frame of the image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

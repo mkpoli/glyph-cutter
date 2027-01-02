@@ -109,3 +109,63 @@ def test_saved_crop_preserves_faint_fringe_within_original_detection():
     crop, _ = crop_square(page, snapped, original=original, size=0)
     assert (np.asarray(crop)[:, :, 0] == 215).sum() == 12
     assert (np.asarray(crop)[:, :, 0] == 0).sum() == 72
+
+
+def test_interlocking_strokes_share_rows_without_sharing_ink():
+    from PIL import Image
+
+    from glyph_cutter.bounds import snap_crops
+    from glyph_cutter.crop import crop_square
+
+    ink = np.zeros((200, 30), dtype=bool)
+    ink[6:33, 5:10] = ink[6:37, 20:25] = True
+    ink[35:62, 5:10] = ink[40:62, 20:25] = True
+    boxes = [Box(5, 30, 20, 32), Box(5, 6, 20, 32)]
+    page = Image.fromarray(np.where(ink, 0, 255).astype(np.uint8))
+    result, corners = snap_crops(ink, boxes)
+    assert result == [Box(5, 35, 20, 27), Box(5, 6, 20, 31)]
+    # Reproject both finished crops. Every black pixel must appear exactly once.
+    total = 0
+    for box, original, masks in zip(result, boxes, corners, strict=True):
+        crop, square = crop_square(page, box, original=original, corners=masks, size=0, paper=(255,) * 3)
+        total += int((np.asarray(crop)[:, :, 0] == 0).sum())
+        for x, y in [(5, 35), (24, 36)]:
+            dark = crop.getpixel((x - square.x, y - square.y))[0] == 0
+            assert dark == ((x == 5) == (box == result[0]))
+    assert total == ink.sum()
+    assert snap_crops(ink[:80], boxes) == (snap_boxes(ink[:80], boxes), [[], []])
+    ink[33:35, 5] = True
+    assert snap_crops(ink, boxes)[1] == [[], []]
+
+
+def test_paper_gap_protects_padding_of_untrimmed_column_cells():
+    from glyph_cutter.bounds import snap_crops
+
+    ink = np.zeros((200, 30), dtype=bool)
+    ink[6:30, 5:25] = ink[32:56, 5:25] = True
+    boxes = [Box(5, 6, 20, 24), Box(5, 32, 20, 24)]
+    assert snap_crops(ink, boxes) == (boxes, [[boxes[1]], [boxes[0]]])
+    ink[30:32, 6] = True
+    assert snap_crops(ink, boxes) == (boxes, [[], []])
+
+
+def test_side_note_does_not_hide_a_shared_boundary_or_cost_faint_ink():
+    from PIL import Image
+
+    from glyph_cutter.bounds import snap_crops
+    from glyph_cutter.crop import crop_square
+
+    ink = np.zeros((200, 30), dtype=bool)
+    ink[6:33, 5:10] = ink[6:37, 20:25] = True
+    ink[35:62, 5:10] = ink[40:62, 20:25] = True
+    ink[25:29, 26:29] = True
+    boxes = [Box(5, 6, 20, 32), Box(26, 25, 3, 4), Box(5, 30, 20, 32)]
+    pixels = np.where(ink, 0, 255).astype(np.uint8)
+    pixels[37, 20:25] = 215
+    result, masks = snap_crops(ink, boxes)
+    assert masks[0] and masks[2] and not masks[1]
+    crop, _ = crop_square(Image.fromarray(pixels), result[0], original=boxes[0], corners=masks[0], size=0)
+    assert (np.asarray(crop)[:, :, 0] == 215).sum() == 5
+    # A detached bottom stroke can end in the overlap. Require evidence on both sides.
+    ink[38, 5:10] = False
+    assert snap_crops(ink, boxes)[1] == [[], [], []]
