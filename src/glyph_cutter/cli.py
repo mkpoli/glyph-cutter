@@ -9,7 +9,7 @@ from typing import Annotated
 
 import typer
 
-from . import annotate, crop, headwords, layout, models, segment, transcript, typeset
+from . import annotate, crop, headwords, layout, models, print_choice, segment, transcript, typeset
 from .bounds import snap_boxes
 from .classify import Classifier
 from .cut import Cutter
@@ -122,6 +122,10 @@ def cut_book(
         float, typer.Option(min=0.0, max=1.0, help="IoU above which a duplicate detection is dropped")
     ] = 0.2,
     device: Annotated[str, typer.Option(help="auto, cpu or cuda")] = "auto",
+    print_detector: Annotated[
+        bool,
+        typer.Option("--print-detector", help="choose YOLO26m on regular print (page mode, CC BY-NC 4.0)"),
+    ] = False,
     sized: Annotated[
         bool, typer.Option("--sized/--no-sized", help="enlarge a page of small writing before detecting")
     ] = True,
@@ -160,6 +164,8 @@ def cut_book(
     ] = True,
 ) -> None:
     """Cut characters from the pages of a book into square crops."""
+    if print_detector and (mode != "page" or not use_layout or style != "auto"):
+        raise typer.BadParameter("--print-detector needs --mode page, --layout and --style auto")
     if mode not in ("page", "lines", "typeset"):
         raise typer.BadParameter(f"mode must be page, lines or typeset, got {mode!r}")
     if mode in ("lines", "typeset") and lines is None:
@@ -181,6 +187,7 @@ def cut_book(
     detector: Detector | None = None
     classifier: Classifier | None = None
     cutter: Cutter | None = None
+    print_reader = None
     if mode != "typeset":
         directory = _model_directory(models_dir, fetch)
         typer.echo(f"models     {directory}")
@@ -195,6 +202,14 @@ def cut_book(
                 )
                 raise typer.Exit(1) from error
             raise
+        if print_detector:
+            spec = models.PRINT_MODEL
+            typer.echo(f"YOLO26m    {spec['author']} · {spec['license']} · {spec['source']}", err=True)
+            try:
+                print_reader = print_choice.PrintDetector(directory, device, download=fetch)
+            except (OSError, RuntimeError) as error:
+                typer.echo(str(error), err=True)
+                raise typer.Exit(1) from error
         cutter = Cutter(directory)
         typer.echo(f"detector   {', '.join(detector.providers())}")
         typer.echo(f"classifier {', '.join(classifier.providers())}")
@@ -225,6 +240,9 @@ def cut_book(
                         min_probability=min_prob,
                         style=style,
                     )
+                    if print_reader is not None:
+                        predictions = print_reader.detect(image, score=score)
+                        pieces = print_choice.choose(pieces, predictions, page_layout, reading)
                 else:
                     found = detector.boxes_sized(image) if sized else detector.boxes(image)
                     detections = [Detection(box, value) for box, value in found]
@@ -265,6 +283,7 @@ def cut_book(
                         format,
                         quality,
                         out,
+                        label_detector=print_reader is not None,
                     )
             elif mode == "lines":
                 assert detector is not None and classifier is not None and cutter is not None
@@ -352,6 +371,7 @@ def cut_book(
                     "accepted_only": accepted_only,
                 },
                 "models": models.describe(directory) if directory is not None else None,
+                **({"print_detector": models.PRINT_MODEL} if print_reader is not None else {}),
                 "sources": [str(path) for path in inputs],
                 "pages": page_count,
                 "crops": crop_count,
@@ -417,6 +437,8 @@ def _write_piece(
     format: str,
     quality: int,
     out: Path,
+    *,
+    label_detector: bool = False,
 ) -> int:
     square_image, square = crop.crop_square(
         image, box, padding=padding, size=size, paper=paper, original=piece.box
@@ -431,6 +453,7 @@ def _write_piece(
             "box": list(box.rounded()),
             "probability": round(piece.probability, 6),
             "kind": piece.kind,
+            **({"detector": piece.detector} if label_detector else {}),
             "zone": zone,
             "detections": list(piece.detections),
         }

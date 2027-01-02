@@ -119,6 +119,7 @@ class Piece:
     kind: str
     probability: float
     detections: tuple[int, ...] = ()
+    detector: str = "native"
 
 
 @dataclass(frozen=True, slots=True)
