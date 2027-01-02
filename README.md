@@ -171,14 +171,29 @@ crops/book/
 ```json
 {"mode":"page","source":"book.pdf","source_id":"book","page":1,"page_size":[2480,3508],
  "file":"crops/book/p0001/0001.png","crop":[480,212,420],"size":[384,384],
- "index":1,"box":[512,240,356,364],"probability":0.94,"kind":"box","detections":[17]}
+ "index":1,"box":[512,240,356,364],"probability":0.94,"kind":"box","zone":"body","detections":[17]}
 ```
 
 In page mode, `box` gives the character bounds after trimming to the ink, in `[x, y, w, h]` pixels.
 The cutter checks a lighter ink threshold for faint strokes. Overlapping neighbours can separate at blank columns or rows if the result still covers the detected ink.
 The padded square saved to disk is `crop`, in `[x, y, side]` pixels. Changed boxes use paper colour for padding to keep neighbouring ink out.
 `run.json` records the options, model checksums and crop count of the run. Typeset rows omit
-`probability`, `kind` and `detections`, and `run.json` records `models` as `null`.
+`probability`, `kind`, `zone` and `detections`, and `run.json` records `models` as `null`.
+
+### Page zones
+
+Page mode estimates a `zone` for each crop from its position, nearby boxes and the surrounding ink.
+Line and typeset modes omit this label. Use `--no-layout` to include candidates beyond the text frame.
+
+| Zone | Evidence |
+| --- | --- |
+| `body` | Text inside the frame, including uncertain cases |
+| `commentary` | Paired narrow columns |
+| `nested_commentary` | A smaller pair beside larger notes |
+| `marginalia` | Writing above, below or beside the text frame |
+| `illustration` | Map or drawing with substantial ink between detections |
+| `table` | Spaced rows and columns of cells |
+| `border`, `gutter`, `outside` | Page geometry |
 
 ## How it works
 
