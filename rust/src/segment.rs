@@ -126,6 +126,7 @@ struct Column<'a> {
     style: Style,
     /// The column is one long or wide box, read by itself.
     alone: bool,
+    regular_size: Option<f64>,
 }
 
 /// Boxes chained top to bottom into columns, as indices: each joins the column whose last box is centred
@@ -162,7 +163,14 @@ fn column<'a>(
         .into_iter()
         .map(|(outer, inner)| (members[outer], inner.into_iter().map(|index| members[index]).collect()))
         .collect();
-    Column { work: Work::new(Vec::new(), cells, frame, sizes), members, held, style, alone }
+    Column {
+        work: Work::new(Vec::new(), cells, frame, sizes),
+        members,
+        held,
+        style,
+        alone,
+        regular_size: None,
+    }
 }
 
 /// The page's detections as columns of cells, then every long or wide box as a line of its own.
@@ -178,6 +186,24 @@ fn columns_of<'a>(detections: &[Detection], ink: &'a PageInk, style: Option<Styl
         let style = style.unwrap_or_else(|| detect_column_style(own, page_style));
         members.iter().for_each(|&index| styles[index] = style);
         found.push(column(ink, true, members, detections, sizes, style, false));
+    }
+    // A nested stroke can dominate a single column's shape spread. Check
+    // the outer boxes before discarding a full cell, without changing splits.
+    let mask = ink.frame(true).ink;
+    if style.is_none()
+        && page_style == Style::Cursive
+        && mask.height / crate::layout::COLUMN_ASPECT >= mask.width
+    {
+        let nested: std::collections::HashSet<_> =
+            cut::nested(detections).into_iter().flat_map(|(_, group)| group).collect();
+        let sample: Vec<_> =
+            detections.iter().enumerate().filter_map(|(i, d)| (!nested.contains(&i)).then_some(*d)).collect();
+        if detect_style(&sample) == Style::Kai {
+            let size = median(&sample.iter().map(|d| d.rect.w.max(d.rect.h)).collect::<Vec<_>>());
+            for column in &mut found {
+                column.regular_size = Some(size);
+            }
+        }
     }
     let mut inside = vec![false; rects.len()];
     found.iter().flat_map(|column| column.held.values().flatten()).for_each(|&index| inside[index] = true);
@@ -354,7 +380,18 @@ fn pieces_of(found: &[Column], framing: &Logistic, options: &Options) -> Vec<Pie
                 own.extend(parts);
             }
         }
-        pieces.extend(own.into_iter().filter(|piece| least <= 0.0 || piece.probability >= least));
+        pieces.extend(own.into_iter().filter(|piece| {
+            least <= 0.0
+                || piece.probability >= least
+                || (options.min_probability.is_none()
+                    && piece.kind == Kind::Box
+                    && piece.probability >= least / 10.0
+                    && column.regular_size.is_some_and(|size| {
+                        [piece.rect.w, piece.rect.h]
+                            .into_iter()
+                            .all(|side| (size / TALL.0..=size * TALL.0).contains(&side))
+                    }))
+        }));
     }
     pieces
 }
@@ -603,6 +640,20 @@ mod tests {
         let pieces = (0..6).rev().map(|i| piece(8.0 * i as f64, 20.0 * i as f64)).collect();
         let result = ordered(pieces, Reading::Rtl);
         assert!(result.is_sorted_by_key(|p| p.rect.y as i32));
+    }
+
+    #[test]
+    fn only_auto_strips_reassess_regular_cells_around_a_nested_stroke() {
+        let mut boxes: Vec<_> = (0..10)
+            .map(|i| Detection { rect: Rect::new(4., 24. * i as f64, 20., 20.), score: 0.8 })
+            .collect();
+        boxes.push(Detection { rect: Rect::new(4., 0., 2., 20.), score: 0.1 });
+        assert_eq!(detect_style(&boxes), Style::Cursive);
+        let strip = PageInk::new(crate::raster::Gray::new(30, 250, [0]));
+        let page = PageInk::new(crate::raster::Gray::new(90, 250, [0]));
+        assert_eq!(columns_of(&boxes, &strip, None)[0].regular_size, Some(20.));
+        assert_eq!(columns_of(&boxes, &strip, Some(Style::Cursive))[0].regular_size, None);
+        assert_eq!(columns_of(&boxes, &page, None)[0].regular_size, None);
     }
 
     #[test]

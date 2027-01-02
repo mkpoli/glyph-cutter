@@ -8,7 +8,7 @@ into three tiers:
 1. **Outside book vs physical page (`page_box`)**: estimates the paper colour in CIE Lab space from
    the interior of the scan, masks out dark scanner beds, grey tables, colour calibration bars,
    rulers and library placards, and keeps the physical paper leaf or spread.
-2. **Double-page spreads and central gutter (`gutter_box`)**: on landscape pages (`w / h > 1.15`),
+2. **Double-page spreads and central gutter (`gutter_box`)**: on landscape pages (`w / h >= 1.08`),
    checks the central band for a continuous dark binding shadow running through both top and bottom
    margins, splitting the spread into two leaves.
 3. **Book border (*kyōkaku* 匡郭) vs inner text area (`inner_areas`)**: extracts long straight
@@ -16,6 +16,17 @@ into three tiers:
    filtering, anchors the left and right borders to the horizontal frame span so interior column
    dividers (*kaisen*) are never mistaken for outer borders, and returns inner text boxes strictly
    inside the frame—excluding outer margins, ownership seals and *hanshin* running titles.
+
+Automatic layout treats an image at least six times as tall as it is wide as a cropped column.
+It uses the full image for detection because long character strokes can resemble frame rules at
+that width. Library callers can request `full-frame` to detect borders on a narrow leaf while
+retaining the scanner bed.
+
+Within such strips, a nested stroke can make regular print look cursive. When the outer detections
+alone look regular, whole boxes near the median cell size use a tenth of the automatic probability
+floor. An explicit floor still applies. If adjacent strokes interlock, the cutter follows a stepped
+paper gap only where the strokes continue into their respective cells. Each crop masks the corner
+occupied by its neighbour. A continuous ink bridge leaves both crops alone.
 
 Pass `--no-layout` to `glyph-cutter cut` to disable this stage, or run `glyph-cutter layout` to
 inspect the detected zones and render debug overlays.

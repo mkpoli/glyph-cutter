@@ -5,7 +5,7 @@ Separates a scanned book image into a three-tier hierarchy before character cutt
 1. **Outside book vs physical page (`page_box`)**: separates dark scanner beds, grey tables,
    colour calibration bars, rulers and library placards from the paper leaf (or spread).
 2. **Double-page spread & central gutter (`gutter_box`)**: when the detected page is landscape
-   (`w / h > 1.15`), checks for a central binding fold/gutter so each leaf's border can be
+   (`w / h >= 1.08`), checks for a central binding fold/gutter so each leaf's border can be
    detected independently.
 3. **Book border (*kyōkaku* 匡郭) vs inner text area (`inner_areas`)**: detects long straight
    horizontal and vertical frame rules (single *tanpen* or double *sōhen*) using directional
@@ -23,6 +23,7 @@ from .schema import Box, Detection, PageLayout
 
 WORK_MAX_SIDE = 1000
 SPREAD_ASPECT = 1.08
+COLUMN_ASPECT = 6
 
 
 def _resize_for_layout(rgb: np.ndarray) -> tuple[np.ndarray, float]:
@@ -539,11 +540,16 @@ def analyze(image: Image.Image, *, profile: str = "auto") -> PageLayout:
     """Analyze a scanned book image into outside-book, page, book-border, gutter and inner areas.
 
     `profile` selects the page-detection mode:
-    - `"auto"`: detect outside-book rim, gutter and kyokaku borders automatically.
+    - `"auto"`: preserve tall columns (height >= 6 widths), otherwise find rim, gutter and borders.
     - `"full-frame"`: treat the entire image as `page_box` while still detecting gutter and borders.
     - `"plates"`: treat the entire image as a modern white page and detect photographic plates as inner areas.
     """
     width, height = image.size
+    # On a single column, character strokes can span the width like horizontal frame rules.
+    if profile == "auto" and height >= COLUMN_ASPECT * width:
+        frame = Box(0.0, 0.0, float(width), float(height))
+        return PageLayout(image.size, frame, (frame,), page_abstained=True)
+
     rgb_full = np.asarray(image.convert("RGB"))
     rgb, scale = _resize_for_layout(rgb_full)
     inv = 1.0 / scale

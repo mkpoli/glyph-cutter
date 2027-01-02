@@ -5,6 +5,7 @@ from math import ceil
 
 import numpy as np
 
+from .layout import COLUMN_ASPECT
 from .schema import Box
 
 
@@ -144,3 +145,117 @@ def snap_boxes(ink: np.ndarray, boxes: Sequence[Box]) -> list[Box]:
                 y + int(ys.max()) + 1 if missed[b.y2 - y :].any() else b.y2,
             )
     return keep
+
+
+def _seam(first: int, end: int, height: int) -> int:
+    # Keep the faint fringe when only one cell reaches this side.
+    return first if first == 0 else end if end == height else (first + end) // 2
+
+
+def _step(band: np.ndarray, above: np.ndarray, below: np.ndarray) -> tuple[int, int, int] | None:
+    """A paper path across two interlocking strokes, with one vertical step.
+
+    Each side has at most one paper interval. A stroke touching a band edge
+    must continue into its own cell. A bridge between the two blocks a cut.
+    """
+    columns = band.any(axis=0)
+    for x in np.flatnonzero(columns[:-1] & ~columns[1:]) + 1:
+        if not columns[x + 1 :].any():
+            break
+        gaps = []
+        for side in (slice(None, x), slice(x, None)):
+            part = band[:, side]
+            blank = np.flatnonzero(~part.any(axis=1))
+            up = _continues(part[0], above[side])
+            down = _continues(part[-1], below[side])
+            if not len(blank):
+                if up == down:
+                    break
+                edge = len(part) if up else 0
+                gaps.append((edge, edge))
+            elif (
+                blank[-1] - blank[0] + 1 != len(blank)
+                or (blank[0] and not up)
+                or (blank[-1] + 1 < len(part) and not down)
+            ):
+                break
+            else:
+                gaps.append((int(blank[0]), int(blank[-1]) + 1))
+        if len(gaps) == 2:
+            (a, b), (c, d) = gaps
+            if (a < b or c < d) and (b < c or d < a):
+                return int(x), _seam(a, b, len(band)), _seam(c, d, len(band))
+    return None
+
+
+def snap_crops(ink: np.ndarray, boxes: Sequence[Box]) -> tuple[list[Box], list[list[Box]]]:
+    """Return tight rectangles and the corners to fill with paper in each crop."""
+    result = snap_boxes(ink, boxes)
+    corners: list[list[Box]] = [[] for _ in boxes]
+    height, width = ink.shape
+    if height < COLUMN_ASPECT * width:
+        return result, corners
+    order = sorted(range(len(result)), key=lambda i: result[i].y)
+    padding = []
+    # Each cell has at most one neighbour on either end, even beside a small note.
+    paired = set()
+    for pos, i in enumerate(order):
+        upper = result[i]
+        for j in order[pos + 1 :]:
+            lower = result[j]
+            left, right = max(upper.x, lower.x), min(upper.x2, lower.x2)
+            if right > left and right - left >= 0.7 * max(upper.w, lower.w):
+                break
+        else:
+            continue
+        if j in paired:
+            continue
+        paired.add(j)
+        if any(
+            box.x < 0
+            or box.y < 0
+            or box.x2 > width
+            or box.y2 > height
+            or box.rounded() != (box.x, box.y, box.w, box.h)
+            for box in (upper, lower)
+        ):
+            continue
+        top, bottom = lower.y, upper.y2
+        x0, x1, t, b = map(int, (left, right, top, bottom))
+        if t > b:
+            # An unchanged detection normally takes padding from the scan.
+            # Across a paper gap that padding belongs to the next cell.
+            if not ink[b:t, x0:x1].any(axis=1).all():
+                if boxes[i] == upper:
+                    padding.append((i, lower))
+                if boxes[j] == lower:
+                    padding.append((j, upper))
+            continue
+        if not 0 < t < b < height or b - t > min(upper.h, lower.h) / 3:
+            continue
+        band = ink[t:b, x0:x1]
+        step = _step(band, ink[t - 1, x0:x1], ink[b, x0:x1])
+        if step is None:
+            continue
+        x, a, c = step
+        for start, end, cut in ((x0, x0 + x, t + a), (x0 + x, x1, t + c)):
+            corners[i].append(Box.from_xyxy(start, cut, end, b + 1))
+            corners[j].append(Box.from_xyxy(start, t - 1, end, cut))
+    for i, masks in enumerate(corners):
+        if not masks:
+            continue
+        x, y, w, h = result[i].rounded()
+        patch = ink[y : y + h, x : x + w].copy()
+        for mask in masks:
+            u, v, a, b = mask.rounded()
+            patch[max(0, v - y) : v + b - y, u - x : u + a - x] = False
+        rows = np.flatnonzero(patch.any(axis=1))
+        if len(rows):
+            cols = np.flatnonzero(patch.any(axis=0))
+            result[i] = Box.from_xyxy(
+                x + int(cols[0]), y + int(rows[0]), x + int(cols[-1]) + 1, y + int(rows[-1]) + 1
+            )
+    for i, neighbour in padding:
+        if result[i] == boxes[i]:
+            corners[i].append(neighbour)
+    return result, corners

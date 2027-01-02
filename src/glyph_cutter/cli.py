@@ -10,7 +10,7 @@ from typing import Annotated
 import typer
 
 from . import annotate, crop, headwords, layout, models, print_choice, segment, transcript, typeset
-from .bounds import snap_boxes
+from .bounds import snap_crops
 from .classify import Classifier
 from .cut import Cutter
 from .detect import Detector
@@ -266,7 +266,7 @@ def cut_book(
                     page_layout = layout.analyze(image)
                 boxes = [piece.box for piece in pieces]
                 zones = label_zones(ink_map(image), page_layout, boxes)
-                snapped = snap_boxes(ink_map(image, include_faint=True), boxes)
+                snapped, corners = snap_crops(ink_map(image, include_faint=True), boxes)
                 for index, (piece, box, zone) in enumerate(zip(pieces, snapped, zones, strict=True), start=1):
                     crop_count += _write_piece(
                         manifest,
@@ -274,6 +274,7 @@ def cut_book(
                         paper,
                         piece,
                         box,
+                        corners[index - 1],
                         zone,
                         page,
                         page_dir,
@@ -428,6 +429,7 @@ def _write_piece(
     paper,
     piece: Piece,
     box: Box,
+    corners: list[Box],
     zone: str,
     page: Page,
     page_dir: Path,
@@ -441,7 +443,7 @@ def _write_piece(
     label_detector: bool = False,
 ) -> int:
     square_image, square = crop.crop_square(
-        image, box, padding=padding, size=size, paper=paper, original=piece.box
+        image, box, padding=padding, size=size, paper=paper, original=piece.box, corners=corners
     )
     path = page_dir / f"{index:04d}.{crop.extension(format)}"
     crop.save_crop(square_image, path, format=format, quality=quality)

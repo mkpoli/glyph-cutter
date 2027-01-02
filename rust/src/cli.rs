@@ -9,7 +9,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::{Value, json};
 
-use crate::bounds::snap_boxes;
+use crate::bounds::snap_crops;
 use crate::classify::Classifier;
 use crate::codec::{self, Format};
 use crate::crop::{self, Manifest};
@@ -400,23 +400,25 @@ struct Writer {
 impl Writer {
     /// Writes every box of a page as a numbered crop. `row` describes a crop to the manifest, given the
     /// box's position, the file relative to the output directory, the square cut and the crop's side.
-    fn page(
+    fn page<'a>(
         &mut self,
         page: &Page,
         rects: &[Rect],
-        original: impl Fn(usize) -> Option<Rect> + Sync,
+        original: impl Fn(usize) -> (Option<Rect>, &'a [Rect]) + Sync,
         row: impl Fn(usize, String, crop::Square, usize) -> Value,
     ) -> Result<()> {
         let paper = crop::paper_colour(&page.image);
         let folder = format!("crops/{}/p{:04}", page.source_id, page.number);
         let write = |at: usize| -> Result<(String, crop::Square, usize)> {
-            let (cut, square) = crop::crop_square_with_clip(
+            let (original, corners) = original(at);
+            let (cut, square) = crop::crop_square_with_corners(
                 &page.image,
                 &rects[at],
                 self.padding,
                 self.size,
                 paper,
-                original(at),
+                original,
+                corners,
             );
             let file = format!("{folder}/{:04}.{}", at + 1, self.format.extension());
             crop::save_crop(&cut, &self.out.join(&file), self.format, self.quality)?;
@@ -549,7 +551,7 @@ fn cut(args: &CutArgs) -> Result<()> {
                 writer.page(
                     &page,
                     &rects,
-                    |_| None,
+                    |_| (None, &[]),
                     |at, file, square, side| {
                         let row = common_row("typeset", &page, file, square, side);
                         extended(row, json!({"index": at + 1, "box": rects[at].rounded()}))
@@ -641,11 +643,12 @@ fn cut_page(page: &Page, models: &mut Models, mode: &PageMode, writer: &mut Writ
     } else {
         zones::label_zones(&ink::ink_map(image), &layout.unwrap_or_else(analyze), &rects)
     };
-    let rects = if rects.is_empty() { rects } else { snap_boxes(&crop_ink(image), &rects) };
+    let (rects, corners) =
+        if rects.is_empty() { (rects, vec![]) } else { snap_crops(&crop_ink(image), &rects) };
     writer.page(
         page,
         &rects,
-        |at| Some(pieces[at].rect),
+        |at| (Some(pieces[at].rect), &corners[at]),
         |at, file, square, side| {
             let piece = &pieces[at];
             let row = common_row("page", page, file, square, side);
@@ -685,7 +688,7 @@ fn cut_lines(
     writer.page(
         page,
         &rects,
-        |_| None,
+        |_| (None, &[]),
         |at, file, square, side| {
             let (line, placement, (rect, kind)) = placed[at];
             let row = common_row("lines", page, file, square, side);
@@ -786,7 +789,7 @@ fn headwords(args: &HeadwordArgs) -> Result<()> {
         writer.page(
             &page,
             &rects,
-            |_| None,
+            |_| (None, &[]),
             |at, file, square, _| {
                 json!({
                     "source": page.source.display().to_string(),
