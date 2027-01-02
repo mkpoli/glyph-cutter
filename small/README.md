@@ -29,7 +29,8 @@ The first network draws the small type on dictionary pages where only the headwo
 | Group | Pages | Licence |
 | --- | --- | --- |
 | [『日本古典籍くずし字データセット』](https://doi.org/10.20676/00000340), ROIS-DS CODH | 720 | CC BY-SA 4.0 |
-| [AncientDoc](https://huggingface.co/datasets/ByteDance/AncientDoc) and 北行日錄 of [開源古籍](https://www.openguji.com/about) | 370 | CC0; CC BY-SA 4.0 |
+| [AncientDoc](https://huggingface.co/datasets/ByteDance/AncientDoc) and 北行日錄 of [開源古籍](https://www.openguji.com/about) | 341 | CC0; CC BY-SA 4.0 |
+| 廣韻: the copy of 1169 in the [National Archives of Japan](https://www.digital.archives.go.jp/), 26 pages, and [鉅宋廣韻](https://commons.wikimedia.org/wiki/File:ZHSY000074_鉅宋廣韻五卷_(宋)陳彭年等_撰_宋乾道五年建寧府黃三八郎刻本.pdf) on Wikimedia Commons, 26 pages | 52 | Public domain |
 | Headwords of dictionaries on Glyph Atlas: 玉篇, 類篇, 古今韻會舉要, 洪武正韻, 王仁昫刊謬補缺切韻, 字彙, 廣韻, 五經文字, 中原音韻 | 270 | CC BY-SA 4.0 |
 
 The weights are CC BY-SA 4.0 after their training pages.
@@ -50,4 +51,4 @@ A box counts as found when it covers a character by an IoU of 0.5 or more. No ti
 
 Of 1,163 dictionary headwords in 集韻 and 龍龕手鑑, 90.5% come out whole and 8.3% in two or more boxes, mostly characters of two halves side by side.
 
-A page takes 0.3 to 1.4 seconds on one thread of a desktop browser. The runtime needs at most 130 MB of memory for it.
+A page takes 0.3 to 1.4 seconds on one thread of a desktop browser. The runtime needs about 50 MB of memory for the first look and up to 155 MB for a second, closer one.

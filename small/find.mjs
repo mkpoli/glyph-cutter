@@ -25,8 +25,14 @@ export async function openNet(runtime, file) {
   // All planes of a run lie in one stretch of memory, which only grows for a page larger than any before.
   let area = 0, held = 0
   return function run(x, w, h) {
+    // The network halves a picture five times and adds the halves back, so both sides are multiples of 32.
+    if (w % 32 || h % 32 || w > MOST || h > MOST || x.length !== w * h) throw new RangeError(`a picture of ${w} by ${h}`)
     const { planes, bytes: needed } = layout(steps, w, h)
-    if (needed > held) { if (held) m.leave(area, held); held = needed; area = m.room(held) }
+    if (needed > held) {
+      if (held) m.leave(area, held)
+      // Nothing is held until there is room, also where asking for it fails.
+      held = 0; area = m.room(needed); held = needed
+    }
     new Float32Array(m.memory.buffer, area + planes[0].at, w * h).set(x)
     for (const s of steps) {
       const a = planes[s.x], r = planes[s.y], from = area + a.at, to = area + r.at
