@@ -9,6 +9,11 @@ project, where they were trained and measured. This project packages them as a s
 
 ## Install
 
+**Without Python:** the [releases](https://github.com/mkpoli/glyph-cutter/releases) hold a program for Windows,
+macOS and Linux. [Programs to download](docs/programs.md) shows the way from a scan to its crops.
+
+With [uv](https://docs.astral.sh/uv/):
+
 ```sh
 git clone https://github.com/mkpoli/glyph-cutter
 cd glyph-cutter
