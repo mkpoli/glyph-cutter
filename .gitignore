@@ -15,3 +15,5 @@ benchmarks/results/
 
 # Rust
 /rust/target/
+/small/runtime/target/
+*.net

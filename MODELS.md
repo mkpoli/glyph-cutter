@@ -23,6 +23,8 @@ the accepted boxes are cut right. On 269 held-out reviewed crops it accepts 225,
 right. The training scripts and the original measurements live in Glyph
 Atlas (`models/detector`, `models/classifier`, `models/cutter`).
 
+A network of 0.5 MB for browsers, with its own runtime, training and counts, is in [`small/`](small/README.md).
+
 ## Training data
 
 - 『日本古典籍くずし字データセット』, ROIS-DS CODH, doi:[10.20676/00000340](https://doi.org/10.20676/00000340),
