@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
-import numpy as np
+import json
 
+import numpy as np
+from PIL import Image
+from typer.testing import CliRunner
+
+from glyph_cutter import cli
 from glyph_cutter.headwords import PITCH, STRIDE, decode_predictions, order_three_column
 from glyph_cutter.schema import Box, Detection
 
@@ -37,3 +42,32 @@ def test_order_three_column_groups_columns_and_horizontal_variant_rows() -> None
     ordered = order_three_column(dets, page_width=1000)
     xs = [int(d.box.x) for d in ordered]
     assert xs == [100, 100, 160, 420, 700]
+
+
+def test_headwords_command_writes_crops_manifest_and_run(tmp_path, monkeypatch) -> None:
+    class Stub:
+        def __init__(self, *_args, **_kwargs) -> None: ...
+
+        def detect(self, _image, *, order: str) -> list[Detection]:
+            assert order == "three-column"
+            return [Detection(Box(20, 30, 40, 50), 0.98765), Detection(Box(100, 30, 40, 40), 0.5)]
+
+    monkeypatch.setattr(cli.headwords, "HeadwordDetector", Stub)
+    page, model, out = tmp_path / "leaf.png", tmp_path / "model.onnx", tmp_path / "out"
+    Image.new("RGB", (200, 120), "white").save(page)
+    model.touch()
+    result = CliRunner().invoke(
+        cli.app, ["headwords", str(page), "--model", str(model), "--out", str(out), "--format", "jpeg"]
+    )
+    assert result.exit_code == 0, result.output
+
+    rows = [json.loads(line) for line in (out / "manifest.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["index"] for row in rows] == [1, 2]
+    assert rows[0]["box"] == [20, 30, 40, 50]
+    assert rows[0]["square"] == [9, 24, 62, 62]
+    assert rows[0]["score"] == 0.9877
+    assert rows[0]["crop"].endswith("/p0001/0001.jpg")
+    with Image.open(out / rows[0]["crop"]) as crop:
+        assert crop.size == (62, 62)
+    run = json.loads((out / "run.json").read_text(encoding="utf-8"))
+    assert (run["mode"], run["pages"], run["crops"]) == ("headwords", 1, 2)
