@@ -147,11 +147,16 @@ def snap_boxes(ink: np.ndarray, boxes: Sequence[Box]) -> list[Box]:
     return keep
 
 
+def _seam(first: int, end: int, height: int) -> int:
+    # Keep the faint fringe when only one cell reaches this side.
+    return first if first == 0 else end if end == height else (first + end) // 2
+
+
 def _step(band: np.ndarray, above: np.ndarray, below: np.ndarray) -> tuple[int, int, int] | None:
     """A paper path across two interlocking strokes, with one vertical step.
 
-    Both sides must start in ink, with just one paper interval each. On the
-    shorter side the next character must reach the bottom of the overlap.
+    Each side has at most one paper interval. A stroke touching a band edge
+    must continue into its own cell. A bridge between the two blocks a cut.
     """
     columns = band.any(axis=0)
     for x in np.flatnonzero(columns[:-1] & ~columns[1:]) + 1:
@@ -161,18 +166,25 @@ def _step(band: np.ndarray, above: np.ndarray, below: np.ndarray) -> tuple[int, 
         for side in (slice(None, x), slice(x, None)):
             part = band[:, side]
             blank = np.flatnonzero(~part.any(axis=1))
-            if not len(blank) or blank[0] == 0 or blank[-1] - blank[0] + 1 != len(blank):
+            up = _continues(part[0], above[side])
+            down = _continues(part[-1], below[side])
+            if not len(blank):
+                if up == down:
+                    break
+                edge = len(part) if up else 0
+                gaps.append((edge, edge))
+            elif (
+                blank[-1] - blank[0] + 1 != len(blank)
+                or (blank[0] and not up)
+                or (blank[-1] + 1 < len(part) and not down)
+            ):
                 break
-            if not _continues(part[0], above[side]):
-                break
-            if blank[-1] + 1 < len(part) and not _continues(part[-1], below[side]):
-                break
-            gaps.append((int(blank[0]), int(blank[-1]) + 1))
+            else:
+                gaps.append((int(blank[0]), int(blank[-1]) + 1))
         if len(gaps) == 2:
             (a, b), (c, d) = gaps
-            if b < c or d < a:
-                # A trailing gap still belongs to the upper stroke's faint fringe.
-                return int(x), b if b == len(band) else (a + b) // 2, d if d == len(band) else (c + d) // 2
+            if (a < b or c < d) and (b < c or d < a):
+                return int(x), _seam(a, b, len(band)), _seam(c, d, len(band))
     return None
 
 

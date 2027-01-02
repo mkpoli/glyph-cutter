@@ -169,3 +169,17 @@ def test_side_note_does_not_hide_a_shared_boundary_or_cost_faint_ink():
     # A detached bottom stroke can end in the overlap. Require evidence on both sides.
     ink[38, 5:10] = False
     assert snap_crops(ink, boxes)[1] == [[], [], []]
+
+
+def test_short_interlock_needs_paper_between_the_tips():
+    from glyph_cutter.bounds import snap_crops
+
+    ink = np.zeros((200, 30), dtype=bool)
+    ink[6:36, 5:10] = ink[6:26, 20:25] = True
+    ink[40:63, 5:10] = ink[33:63, 20:25] = True
+    boxes = [Box(5, 6, 20, 30), Box(5, 32, 20, 31)]
+    cells, masks = snap_crops(ink, boxes)
+    assert cells[1] == Box(5, 33, 20, 30)
+    assert all(masks)
+    ink[32, 20:25] = True
+    assert snap_crops(ink, boxes)[1] == [[], []]

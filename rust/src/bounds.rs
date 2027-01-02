@@ -211,7 +211,13 @@ pub fn snap_boxes(ink: &Gray, boxes: &[Rect]) -> Vec<Rect> {
 fn step(ink: &Gray, l: usize, r: usize, t: usize, b: usize) -> Option<(usize, usize, usize)> {
     let gap = |left: usize, right: usize| {
         let mut blank = (t..b).filter(|&y| ink.row(y)[left..right].iter().all(|&v| v == 0));
-        let first = blank.next()?;
+        let row = |y| ink.row(y)[left..right].iter().copied();
+        let up = continues(row(t), row(t - 1));
+        let down = continues(row(b - 1), row(b));
+        let Some(first) = blank.next() else {
+            let edge = if up { b } else { t };
+            return (up != down).then_some((edge, edge));
+        };
         let mut end = first + 1;
         for row in blank {
             if row != end {
@@ -219,18 +225,26 @@ fn step(ink: &Gray, l: usize, r: usize, t: usize, b: usize) -> Option<(usize, us
             }
             end += 1;
         }
-        let row = |y| ink.row(y)[left..right].iter().copied();
-        if first == t || !continues(row(t), row(t - 1)) || (end < b && !continues(row(b - 1), row(b))) {
+        if (first > t && !up) || (end < b && !down) || (first == t && end == b) {
             return None;
         }
         Some((first, end))
     };
-    let cut = |first, end| if end == b { end } else { (first + end) / 2 };
+    let cut = |first, end| {
+        if first == t {
+            t
+        } else if end == b {
+            end
+        } else {
+            (first + end) / 2
+        }
+    };
     let occupied = |x: usize| (t..b).any(|y| ink.row(y)[x] != 0);
     for x in l + 1..r {
         if occupied(x - 1)
             && !occupied(x)
             && let (Some((a, b)), Some((c, d))) = (gap(l, x), gap(x, r))
+            && (a < b || c < d)
             && (b < c || d < a)
         {
             return Some((x, cut(a, b), cut(c, d)));
@@ -331,6 +345,20 @@ mod tests {
         for row in y..y + h {
             ink.row_mut(row)[x..x + w].fill(1);
         }
+    }
+
+    #[test]
+    fn two_tips_need_paper_between_them() {
+        let mut ink = Gray::new(30, 200, [0]);
+        for (x, y, h) in [(5., 6., 30.), (20., 6., 20.), (5., 40., 23.), (20., 33., 30.)] {
+            fill(&mut ink, Rect::new(x, y, 5., h));
+        }
+        let boxes = [Rect::new(5., 6., 20., 30.), Rect::new(5., 32., 20., 31.)];
+        let (cells, masks) = snap_crops(&ink, &boxes);
+        assert_eq!(cells[1], Rect::new(5., 33., 20., 30.));
+        assert!(masks.iter().all(|m| !m.is_empty()));
+        ink.row_mut(32)[20..25].fill(1);
+        assert!(snap_crops(&ink, &boxes).1.iter().all(Vec::is_empty));
     }
 
     #[test]
