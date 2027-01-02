@@ -97,6 +97,29 @@ A record gives a line box in page pixels, its reading direction and its text:
 model rejects is left out unless `--all` is given. This mode suits a transcription aligned to the
 same page images; it needs the whole line box, not only its text.
 
+## Optional print detector (Python CLI)
+
+For regular printed books, try page selection with Chongsheng Zhang’s (张重生)
+[YOLO26m checkpoint](https://huggingface.co/cszhangai/ancient-chinese-character-detection/tree/c190ad0edce6d6d9319f213ea0440d624b5f7555)
+([CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/)).
+The first command below downloads the checkpoint directly from that revision and checks its SHA-256.
+Subsequent cuts can use the cached copy without `--fetch`.
+
+```sh
+uv run --extra cpu --with ultralytics==8.4.272 glyph-cutter cut scans/ --print-detector --fetch --out crops/print
+```
+
+This option requires page mode, layout analysis and automatic style. The cutter runs both detectors
+and selects print boxes on densely written pages with confident, mostly square detections.
+The native cutter fills gaps and repairs isolated fragments or joins with confident crops.
+Separate small boxes stay separate. Mixed handwriting on a selected page may still lose characters. The usual ordering, ink bounds and crop padding follow.
+
+`run.json` records the external model and licence. Each manifest row identifies its detector.
+The print model uses a 640-pixel input and the higher of 0.25 and `--score` as its confidence floor.
+`--min-prob` controls native framing only. Print scores are detector confidences,
+while native scores come from the framing model. Without `--print-detector`, the cutter
+needs neither the external weights nor Ultralytics.
+
 ## Cut dictionary headwords (specialist models)
 
 For mixed-script movable-type dictionaries where only large Hanzi headwords (字頭) should be cut

@@ -39,6 +39,31 @@ FILES: dict[str, dict[str, str | int]] = {
 }
 
 
+# Optional external print detector. This checkpoint belongs to its publisher's release.
+PRINT_MODEL = {
+    "author": "Chongsheng Zhang (张重生)",
+    "license": "CC BY-NC 4.0",
+    "source": "https://huggingface.co/cszhangai/ancient-chinese-character-detection",
+    "revision": "c190ad0edce6d6d9319f213ea0440d624b5f7555",
+    "file": "General_Ancient_Character_Detection.pt",
+    "sha256": "89035d728052b944aeee5a73b86462ad3ecdaf417a7547c5f4cbff33d17fb249",
+}
+
+
+def ensure_print(directory: Path, *, download: bool = False) -> Path:
+    """Verify the publisher's checkpoint before passing it to a model loader."""
+    spec = PRINT_MODEL
+    target = directory / spec["file"]
+    if not target.is_file():
+        if not download:
+            raise FileNotFoundError(f"missing {target.name} in {directory}, use --fetch to download")
+        url = "{source}/resolve/{revision}/{file}".format(**spec)
+        _download(url, target, spec["sha256"], progress_to_stderr())
+    if digest(target) != spec["sha256"]:
+        raise RuntimeError(f"{target.name} does not match its SHA-256. Remove it before retrying --fetch.")
+    return target
+
+
 #: Optional book-specific specialist ONNX models, downloaded on demand.
 SPECIALIST_RELEASE = "https://github.com/mkpoli/glyph-cutter/releases/download/v0.2.0-couvreur"
 SPECIALISTS: dict[str, dict[str, str | int]] = {
