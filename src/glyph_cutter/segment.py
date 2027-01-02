@@ -205,6 +205,11 @@ def _column(
     return Column(work=work, members=members, held=held, style=style)
 
 
+def _log_odds(probability: float) -> float:
+    p = min(max(float(probability), 1e-6), 1 - 1e-6)
+    return math.log(p / (1 - p))
+
+
 def choose(work: cut.Work, framing: cut.Logistic, *, margin: float = MARGIN) -> list[tuple[cut.Span, float]]:
     """The candidates of a column whose odds of framing a character multiply highest, in order."""
     cells, spans = work.cells, work.spans
@@ -219,10 +224,10 @@ def choose(work: cut.Work, framing: cut.Logistic, *, margin: float = MARGIN) -> 
     for boundary in range(len(cells) - 1, -1, -1):
         best[boundary] = best[boundary + 1] - (0.0 if cells[boundary].source == "ink" else DROP)
         for span in starts[boundary]:
-            p = min(max(float(framed[span.index]), 1e-6), 1 - 1e-6)
+            p = float(framed[span.index])
             if span.kind not in ("box", "part") and p < 0.5:
                 continue
-            odds = math.log(p / (1 - p)) - (0.0 if span.kind == "box" else margin) + best[span.end]
+            odds = _log_odds(p) - (0.0 if span.kind == "box" else margin) + best[span.end]
             if odds > best[boundary]:
                 best[boundary], taken[boundary] = odds, span
     chosen = []
@@ -323,6 +328,13 @@ def cut_inner_areas(
     return pieces
 
 
+def _touching(parts: Sequence[Piece], vertical: bool) -> bool:
+    """The selected parts are ink-tight. Even a one-pixel gap separates them."""
+    if vertical:
+        return any(a.box.y2 >= b.box.y for a, b in pairwise(parts))
+    return any(a.box.x2 >= b.box.x for a, b in pairwise(parts))
+
+
 def pieces_of(
     found: Sequence[Column],
     framing: cut.Logistic,
@@ -342,10 +354,20 @@ def pieces_of(
         col_pieces: list[Piece] = []
         for piece in _pieces(column, framing, eff_margin):
             own = alone.get(piece.detections[0]) if piece.kind == "box" and piece.detections else None
-            # An `alone-*` box already passed the aspect-ratio gate (`extent >= TALL[0] * breadth`),
-            # so split it without the column-level margin penalty to preserve multi-char splits on
-            # out-of-domain scripts (e.g. Kyujanggak land registers).
             parts = _pieces(own, framing, 0.0) if own is not None else []
+            # Keep the margin waiver for separated glyphs such as Kyujanggak entries.
+            # Compare touching parts with the column's whole only if it can survive the floor.
+            if (
+                own is not None
+                and len(parts) > 1
+                and column.style == "cursive"
+                and eff_margin > 0
+                and piece.probability >= max(0.5, eff_min_prob)
+                and _touching(parts, own.work.frame.vertical)
+                and sum(_log_odds(p.probability) - eff_margin for p in parts)
+                <= _log_odds(piece.probability)
+            ):
+                parts = []
             col_pieces += parts if len(parts) > 1 else [piece]
         if eff_min_prob > 0:
             col_pieces = [piece for piece in col_pieces if piece.probability >= eff_min_prob]
