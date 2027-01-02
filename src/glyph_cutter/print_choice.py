@@ -47,10 +47,13 @@ def _regular(box: Box) -> bool:
 
 def _inside(layout: PageLayout, pieces: list[Piece]) -> list[Piece]:
     """Discard scanner targets and incomplete columns before measuring page density."""
-    page = layout.page_box
+    # Layout scales back from a thumbnail. Compare each edge on the detector's
+    # pixel grid so a boundary at e.g. 667.8 includes a box ending at 668.
+    outline = layout.page_box
+    page = Box.from_xyxy(round(outline.x), round(outline.y), round(outline.x2), round(outline.y2))
     width, _ = layout.page_size
     on_paper = [p for p in pieces if p.box.area > 0 and p.box.intersection(page) == p.box.area]
-    if page.x > 0 and page.x2 < width:
+    if outline.x > 0 and outline.x2 < width:
         return [p for p in on_paper if layout.contains_box(p.box, min_overlap=0.9)]
 
     # Tight spreads can have a full outer column mistaken for a rule. Require a run of

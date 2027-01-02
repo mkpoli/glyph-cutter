@@ -180,3 +180,21 @@ def test_manifest_names_detector_only_when_enabled(tmp_path, monkeypatch):
             assert {r["detector"] for r in rows} == {"native", "YOLO26m"}
         else:
             assert "print_detector" not in run and "detector" not in rows[0]
+
+
+def test_page_outline_and_predictions_share_pixel_edges():
+    # Rescaling layout coordinates can leave the last edge a fraction of a pixel short.
+    outline = Box.from_xyxy(0.2, 0.2, 799.8, 799.8)
+    layout = PageLayout((800, 800), outline, (outline,))
+    corner = Piece(Box(720, 720, 80, 80), "box", 0.9)
+    outside = Piece(Box(721, 720, 80, 80), "box", 0.9)
+    assert print_choice._inside(layout, [corner, outside]) == [corner]
+    inset = Box.from_xyxy(0, 0, 799.4, 799.4)
+    assert not print_choice._inside(PageLayout((800, 800), inset, (inset,)), [corner])
+
+
+def test_rounding_does_not_relax_the_inner_frame_filter():
+    page = Box.from_xyxy(0.2, 0, 799.8, 800)
+    layout = PageLayout((800, 800), page, (Box(40, 0, 720, 800),))
+    partial = Piece(Box(10, 300, 80, 80), "box", 0.98)
+    assert not print_choice._inside(layout, [partial])
