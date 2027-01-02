@@ -17,6 +17,7 @@ from .detect import Detector
 from .ink import ink_map
 from .schema import Box, Detection, Piece, Placement
 from .sources import Page, iter_pages, parse_pages
+from .zones import label_zones
 
 app = typer.Typer(
     help="Cut square character crops out of scanned classical books.",
@@ -210,8 +211,8 @@ def cut_book(
             if mode == "page":
                 if cutter.framing is None:
                     raise RuntimeError(f"no frame.json in {directory}")
-                if use_layout:
-                    page_layout = layout.analyze(image)
+                page_layout = layout.analyze(image) if use_layout else None
+                if page_layout is not None:
                     pieces = segment.cut_inner_areas(
                         image,
                         detector,
@@ -243,14 +244,19 @@ def cut_book(
                     typer.echo(f"{page.source.name} p{page.number}: no characters found", err=True)
                     skipped += 1
                     continue
-                snapped = snap_boxes(ink_map(image, include_faint=True), [piece.box for piece in pieces])
-                for index, (piece, box) in enumerate(zip(pieces, snapped, strict=True), start=1):
+                if page_layout is None:
+                    page_layout = layout.analyze(image)
+                boxes = [piece.box for piece in pieces]
+                zones = label_zones(ink_map(image), page_layout, boxes)
+                snapped = snap_boxes(ink_map(image, include_faint=True), boxes)
+                for index, (piece, box, zone) in enumerate(zip(pieces, snapped, zones, strict=True), start=1):
                     crop_count += _write_piece(
                         manifest,
                         image,
                         paper,
                         piece,
                         box,
+                        zone,
                         page,
                         page_dir,
                         index,
@@ -402,6 +408,7 @@ def _write_piece(
     paper,
     piece: Piece,
     box: Box,
+    zone: str,
     page: Page,
     page_dir: Path,
     index: int,
@@ -424,6 +431,7 @@ def _write_piece(
             "box": list(box.rounded()),
             "probability": round(piece.probability, 6),
             "kind": piece.kind,
+            "zone": zone,
             "detections": list(piece.detections),
         }
     )

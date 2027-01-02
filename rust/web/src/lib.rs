@@ -13,6 +13,7 @@ use glyph_cutter::layout::{self, Profile};
 use glyph_cutter::raster::Rgb;
 use glyph_cutter::schema::{Detection, Rect, Tensor};
 use glyph_cutter::segment::{self, Options, Reading};
+use glyph_cutter::{ink, zones};
 use js_sys::{Array, Float32Array, Function, Promise, Reflect};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -172,16 +173,23 @@ impl Page {
         )
         .await
         .map_err(failure)?;
-        let rects: Vec<Rect> = pieces.iter().map(|piece| piece.rect).collect();
+        let rects: Vec<_> = pieces.iter().map(|piece| piece.rect).collect();
+        let zones = if rects.is_empty() {
+            Vec::new()
+        } else {
+            zones::label_zones(&ink::ink_map(&self.0), &found, &rects)
+        };
         let rects = if rects.is_empty() { rects } else { snap_boxes(&crop_ink(&self.0), &rects) };
         let boxes: Vec<_> = pieces
             .iter()
             .zip(rects)
-            .map(|(piece, rect)| {
+            .zip(zones)
+            .map(|((piece, rect), zone)| {
                 json!({
                     "box": rect.rounded(),
                     "probability": piece.probability,
                     "kind": piece.kind.name(),
+                    "zone": zone,
                     "original": (rect != piece.rect).then(|| piece.rect.rounded()),
                 })
             })
@@ -229,14 +237,8 @@ impl Page {
             Some(_) => return Err(failure("expected four original bounds")),
             None => None,
         };
-        let (image, square) = crop_square_with_clip(
-            &self.0,
-            &Rect::new(x, y, w, h),
-            padding,
-            size,
-            paper,
-            original,
-        );
+        let (image, square) =
+            crop_square_with_clip(&self.0, &Rect::new(x, y, w, h), padding, size, paper, original);
         let rgba = image.data.as_chunks::<3>().0.iter().flat_map(|&[r, g, b]| [r, g, b, 255]).collect();
         Ok(Crop { rgba, width: image.width, x: square.x as f64, y: square.y as f64, side: square.side })
     }
